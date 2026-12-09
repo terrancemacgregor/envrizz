@@ -20,10 +20,6 @@ jest.mock('@aws-sdk/client-secrets-manager', () => {
   };
 });
 
-jest.mock('@aws-sdk/credential-provider-sso', () => ({
-  fromSSO: jest.fn(() => 'mock-credentials'),
-}));
-
 // Get the mock send function
 function getMockSend() {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -199,6 +195,16 @@ describe('AWSSecretsManager', () => {
       expect(SecretsManagerClient).toHaveBeenCalledWith(
         expect.objectContaining({ region: 'eu-west-1' })
       );
+    });
+
+    it('passes the profile to the SDK and sets no credentials of its own', () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { SecretsManagerClient } = require('@aws-sdk/client-secrets-manager');
+      SecretsManagerClient.mockClear();
+      new AWSSecretsManager({ profile: 'team-dev' });
+      const config = SecretsManagerClient.mock.calls[0][0];
+      expect(config.profile).toBe('team-dev');
+      expect(config.credentials).toBeUndefined();
     });
   });
 });

@@ -6,7 +6,6 @@ import {
   DescribeSecretCommand,
   ResourceNotFoundException
 } from '@aws-sdk/client-secrets-manager';
-import { fromSSO } from '@aws-sdk/credential-provider-sso';
 
 export interface AWSConfig {
   region?: string;
@@ -23,9 +22,11 @@ export class AWSSecretsManager {
     const profile = config.profile || process.env.AWS_PROFILE;
     this.accountId = config.accountId || process.env.AWS_ACCOUNT_ID || '';
 
+    // No explicit credentials: the SDK's default chain covers environment
+    // variables, SSO and static profiles, and instance or container roles
     this.client = new SecretsManagerClient({
       region,
-      credentials: fromSSO({ profile })
+      profile
     });
   }
 
