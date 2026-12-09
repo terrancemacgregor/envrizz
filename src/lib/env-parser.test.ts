@@ -305,4 +305,30 @@ describe('EnvParser', () => {
       expect(restored.get('.env.local')).toEqual({ SECRET: 'abc123' });
     });
   });
+
+  describe('stringifyEnv', () => {
+    it('leaves plain values unquoted', () => {
+      expect(EnvParser.stringifyEnv({ PORT: '3000', URL: 'http://a.b/c?x=1' }))
+        .toBe('PORT=3000\nURL=http://a.b/c?x=1');
+    });
+
+    it('quotes values that would not read back the same', () => {
+      expect(EnvParser.formatEnvValue('hello # world')).toBe('"hello # world"');
+      expect(EnvParser.formatEnvValue('  padded  ')).toBe('"  padded  "');
+      expect(EnvParser.formatEnvValue('line1\\nline2')).toBe('"line1\\nline2"');
+      expect(EnvParser.formatEnvValue('say "hi"')).toBe(`'say "hi"'`);
+      expect(EnvParser.formatEnvValue("it's")).toBe(`"it's"`);
+    });
+
+    it('roundtrips values that pull used to corrupt', () => {
+      const data = {
+        COMMENT: 'hello # world',
+        PADDED: '  padded  ',
+        QUOTED: '"already quoted"',
+        BOTH: `it's "mixed"`,
+        EMPTY: '',
+      };
+      expect(EnvParser.parseEnvString(EnvParser.stringifyEnv(data))).toEqual(data);
+    });
+  });
 });

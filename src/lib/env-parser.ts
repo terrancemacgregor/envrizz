@@ -57,6 +57,26 @@ export class EnvParser {
     return result;
   }
 
+  // Quote a value when written raw it would not read back the same, here or in dotenv
+  static formatEnvValue(value: string): string {
+    if (!/[\s#"'`\\]/.test(value)) {
+      return value;
+    }
+
+    // Prefer double quotes so \n in a value means a newline, as it did when it was pushed
+    if (value.includes('"') && !value.includes("'")) {
+      return `'${value}'`;
+    }
+
+    return `"${value}"`;
+  }
+
+  static stringifyEnv(data: EnvData): string {
+    return Object.entries(data)
+      .map(([key, value]) => `${key}=${EnvParser.formatEnvValue(value)}`)
+      .join('\n');
+  }
+
   async findEnvFiles(): Promise<string[]> {
     const entries = await fs.promises.readdir(this.projectRoot);
     const files = entries.filter(

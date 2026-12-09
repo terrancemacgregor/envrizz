@@ -118,9 +118,7 @@ program
           continue;
         }
 
-        const content = Object.entries(envData)
-          .map(([key, value]) => `${key}=${value}`)
-          .join('\n');
+        const content = EnvParser.stringifyEnv(envData);
 
         fs.writeFileSync(filePath, content);
         console.log(`  - ${fileName}: ${options.overwrite ? 'overwritten' : 'created'} (${Object.keys(envData).length} variables)`);

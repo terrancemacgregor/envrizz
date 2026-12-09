@@ -157,7 +157,7 @@ Creates a `.env.example` with keys common to all your `.env` files. Comments com
 ```
 -p, --project <name>   Project name for the secret
 -r, --region <region>  AWS region (default: us-east-1)
---profile <profile>    AWS SSO profile
+--profile <profile>    AWS profile (SSO or access keys)
 ```
 
 **`envrizz pull`** (additional)
@@ -253,6 +253,10 @@ aws sso login --profile your-profile
 aws configure
 ```
 
+EnvRizz uses the AWS SDK's standard credential chain, so environment variables
+(`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), SSO profiles, access key profiles,
+and instance or container roles all work.
+
 **Required IAM Permissions:**
 - `secretsmanager:CreateSecret`
 - `secretsmanager:GetSecretValue`
@@ -307,7 +311,6 @@ EnvRizz ships with **one production dependency** - [commander](https://github.co
 |-----------|------|-----|
 | `commander` | Production (shipped) | CLI argument parsing, help text, flag handling |
 | `@aws-sdk/client-secrets-manager` | Peer (you install) | AWS Secrets Manager API calls |
-| `@aws-sdk/credential-provider-sso` | Peer (you install) | AWS SSO authentication |
 
 The AWS SDK is a **peer dependency** - it's not bundled with envrizz. You install it yourself, you control the version, and it's maintained by Amazon. We deliberately removed `dotenv` and `glob` to minimize the attack surface.
 
@@ -334,14 +337,14 @@ If you find a security issue, please email terrance.macgregor@gmail.com instead 
 
 ### Test Suite
 
-98 tests across 5 suites:
+103 tests across 5 suites:
 
 | Suite | Tests | Type |
 |-------|-------|------|
-| EnvParser | 34 | Unit |
-| EnvParser (fuzz) | 11 | Property-based |
+| EnvParser | 37 | Unit |
+| EnvParser (fuzz) | 12 | Property-based |
 | ConfigManager | 13 | Unit |
-| AWSSecretsManager | 15 | Unit (mocked) |
+| AWSSecretsManager | 16 | Unit (mocked) |
 | CLI | 25 | Integration |
 
 ```bash

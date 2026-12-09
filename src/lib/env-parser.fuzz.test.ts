@@ -91,6 +91,20 @@ describe('EnvParser fuzz tests', () => {
     );
   });
 
+  // ── Rule 4b: Anything pull writes reads back unchanged ────────────────
+
+  it('roundtrips any single-line value through stringifyEnv', () => {
+    const envKey = fc.stringMatching(/^[A-Z][A-Z0-9_]{0,30}$/);
+    const envValue = fc.string().filter(s => !s.includes('\n'));
+
+    fc.assert(
+      fc.property(fc.dictionary(envKey, envValue, { maxKeys: 50 }), (data) => {
+        expect(EnvParser.parseEnvString(EnvParser.stringifyEnv(data))).toEqual(data);
+      }),
+      { numRuns: 2000 }
+    );
+  });
+
   // ── Rule 5: Comments are never parsed as keys ──────────────────────────
 
   it('never includes comment lines as keys', () => {
