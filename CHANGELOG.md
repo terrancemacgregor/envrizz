@@ -1,3 +1,10 @@
+## [4.0.2](https://github.com/terrancemacgregor/envrizz/compare/v4.0.1...v4.0.2) (2026-12-09)
+
+### Bug Fixes
+
+* accept any AWS credentials, not only SSO profiles ([689ddbc](https://github.com/terrancemacgregor/envrizz/commit/689ddbc58abb661fa315c60c03a2d9c2c51f6298))
+* keep quotes on values written by pull ([8ebdc5d](https://github.com/terrancemacgregor/envrizz/commit/8ebdc5d2a1e4103e3184b711705c03d586b33b13))
+
 ## [4.0.1](https://github.com/terrancemacgregor/envrizz/compare/v4.0.0...v4.0.1) (2026-09-14)
 
 
