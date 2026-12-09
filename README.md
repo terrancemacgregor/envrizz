@@ -138,6 +138,14 @@ npx envrizz generate-example
 
 Creates a `.env.example` with keys common to all your `.env` files. Comments come from `envrizz.json` - see [Configuration](#configuration) below.
 
+### 6. See everything in one page
+
+```bash
+npx envrizz report
+```
+
+Writes `envrizz-report.html`: every key in every file stored in AWS, which keys are missing where, which files share the same value, and how the `.env` files on your machine compare to AWS. The report holds key names only. Values never go in the file, so it is safe to open and share. Use `-o <file>` to write it somewhere else.
+
 ## Commands
 
 | Command | Description |
@@ -148,6 +156,7 @@ Creates a `.env.example` with keys common to all your `.env` files. Comments com
 | `envrizz list` | Preview variables that would be synced |
 | `envrizz diff` | Compare keys across all .env files |
 | `envrizz generate-example` | Generate .env.example from common keys |
+| `envrizz report` | Write an HTML report of the keys in AWS (no values) |
 | `envrizz install-hook` | Install git pre-push hook for auto-sync |
 
 ### Command Options
@@ -337,14 +346,15 @@ If you find a security issue, please email terrance.macgregor@gmail.com instead 
 
 ### Test Suite
 
-103 tests across 5 suites:
+116 tests across 6 suites:
 
 | Suite | Tests | Type |
 |-------|-------|------|
 | EnvParser | 37 | Unit |
 | EnvParser (fuzz) | 12 | Property-based |
 | ConfigManager | 13 | Unit |
-| AWSSecretsManager | 16 | Unit (mocked) |
+| AWSSecretsManager | 17 | Unit (mocked) |
+| Report | 12 | Unit |
 | CLI | 25 | Integration |
 
 ```bash
@@ -356,7 +366,7 @@ npm run lint      # Run ESLint
 ### Git Hooks (Husky)
 
 - **Pre-commit:** runs lint
-- **Pre-push:** runs build, tests (87 tests), and `npm audit`
+- **Pre-push:** runs build, tests, and `npm audit`
 
 ### Commit Convention
 

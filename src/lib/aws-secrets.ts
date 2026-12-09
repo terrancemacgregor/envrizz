@@ -93,6 +93,13 @@ export class AWSSecretsManager {
     }
   }
 
+  async getLastChanged(projectName: string): Promise<Date | undefined> {
+    const response = await this.client.send(new DescribeSecretCommand({
+      SecretId: this.getSecretName(projectName)
+    }));
+    return response.LastChangedDate;
+  }
+
   async testConnection(): Promise<boolean> {
     try {
       await this.client.send(new DescribeSecretCommand({

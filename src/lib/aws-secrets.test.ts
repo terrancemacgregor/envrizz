@@ -176,6 +176,18 @@ describe('AWSSecretsManager', () => {
     });
   });
 
+  // ── getLastChanged ───────────────────────────────────────────────
+
+  describe('getLastChanged', () => {
+    it('returns the date AWS last changed the secret', async () => {
+      const changed = new Date('2026-12-01T10:00:00Z');
+      mockSend.mockResolvedValueOnce({ LastChangedDate: changed });
+      const aws = new AWSSecretsManager({ region: 'us-east-1' });
+      await expect(aws.getLastChanged('my-project')).resolves.toEqual(changed);
+      expect(mockSend.mock.calls[0][0]).toMatchObject({ SecretId: 'my-project', _type: 'DescribeSecret' });
+    });
+  });
+
   // ── Constructor ───────────────────────────────────────────────────
 
   describe('constructor', () => {

@@ -3,7 +3,8 @@
 import { Command } from 'commander';
 import * as fs from 'fs';
 import * as path from 'path';
-import { EnvParser } from './lib/env-parser';
+import { EnvData, EnvParser } from './lib/env-parser';
+import { buildReport, renderReport } from './lib/report';
 import { AWSSecretsManager } from './lib/aws-secrets';
 import { ConfigManager } from './lib/config';
 
@@ -435,6 +436,62 @@ program
       }
 
       console.log('');
+
+    } catch (error) {
+      console.error('Error:', error);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('report')
+  .description('Write an HTML report of the keys stored in AWS (never the values)')
+  .option('-p, --project <name>', 'Project name for the secret')
+  .option('-r, --region <region>', 'AWS region')
+  .option('--profile <profile>', 'AWS profile')
+  .option('-o, --output <file>', 'Where to write the report', 'envrizz-report.html')
+  .action(async (options) => {
+    try {
+      const configManager = new ConfigManager();
+      const config = configManager.getConfig();
+
+      const projectName = options.project || config.projectName || path.basename(process.cwd());
+      const region = options.region || config.awsRegion || 'us-east-1';
+      const profile = options.profile || config.awsProfile;
+
+      console.log(`Reading project: ${projectName}`);
+
+      const awsManager = new AWSSecretsManager({
+        region,
+        profile,
+        accountId: config.awsAccountId
+      });
+
+      const awsData = await awsManager.getSecret(projectName);
+      const lastChanged = await awsManager.getLastChanged(projectName).catch(() => undefined);
+
+      // Compare against this folder's .env files; values stay in memory
+      const parser = new EnvParser(process.cwd(), config.exclude);
+      const localFiles = new Map<string, EnvData>();
+      for (const file of await parser.findEnvFiles()) {
+        localFiles.set(file, parser.parseEnvFile(file));
+      }
+
+      const report = buildReport({
+        secretName: projectName,
+        region,
+        version: pkg.version,
+        generatedAt: new Date(),
+        lastChanged,
+        awsData,
+        localFiles,
+      });
+
+      const outputPath = path.resolve(process.cwd(), options.output);
+      fs.writeFileSync(outputPath, renderReport(report));
+
+      console.log(`\u2714 Report written: ${report.stats.files} file(s), ${report.stats.keys} key(s), no values`);
+      console.log(`\u2192 Open it: file://${outputPath}`);
 
     } catch (error) {
       console.error('Error:', error);
