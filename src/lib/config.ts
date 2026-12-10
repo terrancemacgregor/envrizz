@@ -9,6 +9,8 @@ export interface EnvSyncConfig {
   exclude?: string[];
   include?: string[];
   comments?: Record<string, string>;
+  reportTitle?: string;
+  reportLogo?: string;
 }
 
 export class ConfigManager {

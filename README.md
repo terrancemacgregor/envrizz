@@ -144,7 +144,9 @@ Creates a `.env.example` with keys common to all your `.env` files. Comments com
 npx envrizz report
 ```
 
-Writes `envrizz-report.html`: every key in every file stored in AWS, which keys are missing where, which files share the same value, and how the `.env` files on your machine compare to AWS. The report holds key names only. Values never go in the file, so it is safe to open and share. Use `-o <file>` to write it somewhere else.
+Writes `envrizz-report.html`, a secrets report with your product's name and logo and a link to the secret in AWS. With one file it shows each key in AWS next to the copy on your machine and your `.env.example`, problems first, with the command that fixes each one. With several files it shows which keys are missing from which file and, in plain words, which files share a value. Values never go in the file. Use `-o <file>` to write it somewhere else.
+
+The name and logo come from your app's icon (`app/icon.svg`, `public/logo.svg` and similar, in the project or one folder down). To pick them yourself, set `reportTitle` and `reportLogo` in `envrizz.json`.
 
 ## Commands
 
@@ -156,7 +158,7 @@ Writes `envrizz-report.html`: every key in every file stored in AWS, which keys 
 | `envrizz list` | Preview variables that would be synced |
 | `envrizz diff` | Compare keys across all .env files |
 | `envrizz generate-example` | Generate .env.example from common keys |
-| `envrizz report` | Write an HTML report of the keys in AWS (no values) |
+| `envrizz report` | Write an HTML secrets report: which keys are where, never the values |
 | `envrizz install-hook` | Install git pre-push hook for auto-sync |
 
 ### Command Options
@@ -346,7 +348,7 @@ If you find a security issue, please email terrance.macgregor@gmail.com instead 
 
 ### Test Suite
 
-116 tests across 6 suites:
+121 tests across 6 suites:
 
 | Suite | Tests | Type |
 |-------|-------|------|
@@ -354,7 +356,7 @@ If you find a security issue, please email terrance.macgregor@gmail.com instead 
 | EnvParser (fuzz) | 12 | Property-based |
 | ConfigManager | 13 | Unit |
 | AWSSecretsManager | 17 | Unit (mocked) |
-| Report | 12 | Unit |
+| Report | 17 | Unit |
 | CLI | 25 | Integration |
 
 ```bash

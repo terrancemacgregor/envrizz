@@ -4,7 +4,7 @@ import { Command } from 'commander';
 import * as fs from 'fs';
 import * as path from 'path';
 import { EnvData, EnvParser } from './lib/env-parser';
-import { buildReport, renderReport } from './lib/report';
+import { buildReport, renderReport, findProductLogo, loadLogo, logoTitle } from './lib/report';
 import { AWSSecretsManager } from './lib/aws-secrets';
 import { ConfigManager } from './lib/config';
 
@@ -445,7 +445,7 @@ program
 
 program
   .command('report')
-  .description('Write an HTML report of the keys stored in AWS (never the values)')
+  .description('Write an HTML secrets report: which keys are where, never the values')
   .option('-p, --project <name>', 'Project name for the secret')
   .option('-r, --region <region>', 'AWS region')
   .option('--profile <profile>', 'AWS profile')
@@ -476,21 +476,29 @@ program
       for (const file of await parser.findEnvFiles()) {
         localFiles.set(file, parser.parseEnvFile(file));
       }
+      const examplePath = path.join(process.cwd(), '.env.example');
+      const example = fs.existsSync(examplePath) ? parser.parseEnvFile('.env.example') : undefined;
+
+      // The product's own name and logo, so the report reads as theirs
+      const logoFile = findProductLogo(process.cwd(), config.reportLogo);
+      const title = config.reportTitle || (logoFile && logoTitle(logoFile)) || projectName;
 
       const report = buildReport({
+        title,
+        logo: logoFile ? loadLogo(logoFile) : undefined,
         secretName: projectName,
         region,
-        version: pkg.version,
         generatedAt: new Date(),
         lastChanged,
         awsData,
         localFiles,
+        example,
       });
 
       const outputPath = path.resolve(process.cwd(), options.output);
       fs.writeFileSync(outputPath, renderReport(report));
 
-      console.log(`\u2714 Report written: ${report.stats.files} file(s), ${report.stats.keys} key(s), no values`);
+      console.log(`\u2714 Report written for ${title}: ${report.files.length} file(s) in AWS`);
       console.log(`\u2192 Open it: file://${outputPath}`);
 
     } catch (error) {
