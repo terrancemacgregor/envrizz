@@ -144,7 +144,7 @@ Creates a `.env.example` with keys common to all your `.env` files. Comments com
 npx envrizz report
 ```
 
-Writes `envrizz-report.html`, a secrets report with your product's name and logo and a link to the secret in AWS. With one file it shows each key in AWS next to the copy on your machine and your `.env.example`, problems first, with the command that fixes each one. With several files it shows which keys are missing from which file and, in plain words, which files share a value. Values never go in the file. Use `-o <file>` to write it somewhere else.
+Writes `envrizz-report.html`, a secrets report with your product's name and logo and a link to the secret in AWS. It has three tabs. **Files** lists every env file and whether it is on your machine, in AWS, or both. **Environment check** compares each file key by key with its AWS copy and with your other env files, problems first, with the command that fixes each one. **.env.example** shows what is missing from your example file, or what `envrizz generate-example` would write, with a button to copy it. Values never go in the report. Use `-o <file>` to write it somewhere else.
 
 The name and logo come from your app's icon (`app/icon.svg`, `public/logo.svg` and similar, in the project or one folder down). To pick them yourself, set `reportTitle` and `reportLogo` in `envrizz.json`.
 
@@ -348,7 +348,7 @@ If you find a security issue, please email terrance.macgregor@gmail.com instead 
 
 ### Test Suite
 
-122 tests across 6 suites:
+120 tests across 6 suites:
 
 | Suite | Tests | Type |
 |-------|-------|------|
@@ -356,7 +356,7 @@ If you find a security issue, please email terrance.macgregor@gmail.com instead 
 | EnvParser (fuzz) | 12 | Property-based |
 | ConfigManager | 13 | Unit |
 | AWSSecretsManager | 17 | Unit (mocked) |
-| Report | 18 | Unit |
+| Report | 16 | Unit |
 | CLI | 25 | Integration |
 
 ```bash

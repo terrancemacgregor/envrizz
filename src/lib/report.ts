@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { EnvData, EnvParser } from './env-parser';
+import { commonKeys, renderExample } from './example';
 
 export interface ReportLogo {
   mime: string;
@@ -19,33 +20,48 @@ export interface ReportInput {
   localFiles?: Map<string, EnvData>;
   // This folder's .env.example, if it has one
   example?: EnvData;
-}
-
-export type AwsState = 'set' | 'empty' | 'absent';
-export type LocalState = 'matches' | 'differs' | 'only-local' | 'not-local' | 'no-file';
-export type ExampleState = 'listed' | 'not-listed' | 'no-file';
-
-export interface SingleRow {
-  key: string;
-  aws: AwsState;
-  local: LocalState;
-  example: ExampleState;
-  attention: boolean;
-}
-
-export interface MultiRow {
-  key: string;
-  cells: AwsState[];
-  example: ExampleState;
-  meaning: string;
-  attention: boolean;
+  // Key descriptions from envrizz.json, used for the .env.example preview
+  comments?: Record<string, string>;
 }
 
 export interface FileEntry {
   file: string;
   onMachine: boolean;
   inAws: boolean;
-  isExample: boolean;
+  keyCount: number;
+}
+
+// How one key in a file compares with the AWS copy of that file
+export type AwsCompare = 'matches' | 'differs' | 'not-in-aws' | 'not-on-machine';
+// How one key in a file compares with another env file
+export type OtherCompare = 'same' | 'different' | 'missing';
+
+export interface CheckRow {
+  key: string;
+  // Only when the file is both on this machine and in AWS
+  aws?: AwsCompare;
+  others: OtherCompare[];
+  attention: boolean;
+}
+
+export interface FileCheck {
+  file: string;
+  onMachine: boolean;
+  inAws: boolean;
+  others: string[];
+  rows: CheckRow[];
+  fixes: string[];
+}
+
+export interface ExampleInfo {
+  exists: boolean;
+  keyCount: number;
+  // Keys every env file has that .env.example does not list
+  missing: string[];
+  // Keys .env.example lists that no env file has
+  extra: string[];
+  sourceFiles: string[];
+  preview: string;
 }
 
 export interface ReportData {
@@ -56,160 +72,125 @@ export interface ReportData {
   consoleUrl: string;
   generatedAt: Date;
   lastChanged?: Date;
-  files: string[];
-  // Every env file for the project, wherever it lives
-  fileList: FileEntry[];
-  single?: { file: string; rows: SingleRow[]; fixes: string[] };
-  multi?: { rows: MultiRow[] };
+  files: FileEntry[];
+  checks: FileCheck[];
+  example: ExampleInfo;
 }
 
 export function secretConsoleUrl(secretName: string, region: string): string {
   return `https://${region}.console.aws.amazon.com/secretsmanager/secret?name=${encodeURIComponent(secretName)}&region=${encodeURIComponent(region)}`;
 }
 
-function awsState(data: EnvData | undefined, key: string): AwsState {
-  if (!data || !(key in data)) return 'absent';
-  return data[key] === '' ? 'empty' : 'set';
+function listNames(names: string[]): string {
+  if (names.length <= 1) return names.join('');
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-function exampleState(example: EnvData | undefined, key: string): ExampleState {
-  if (!example) return 'no-file';
-  return key in example ? 'listed' : 'not-listed';
+function isAre(names: string[]): string {
+  return names.length === 1 ? 'is' : 'are';
 }
 
-function listFiles(files: string[]): string {
-  if (files.length <= 1) return files.join('');
-  return `${files.slice(0, -1).join(', ')} and ${files[files.length - 1]}`;
-}
+function buildCheck(
+  file: string,
+  local: EnvData | undefined,
+  remote: EnvData | undefined,
+  others: { file: string; data: EnvData }[],
+): FileCheck {
+  const keys = [...new Set([...Object.keys(local || {}), ...Object.keys(remote || {})])];
+  const both = local !== undefined && remote !== undefined;
 
-// One plain sentence per key, naming the files, so nobody has to decode a status word
-function describeRow(files: string[], cells: AwsState[], values: (string | undefined)[]): string {
-  const missing = files.filter((_, i) => cells[i] === 'absent');
-  if (missing.length > 0) {
-    return `Missing from ${listFiles(missing)}`;
-  }
+  const rows: CheckRow[] = keys.map(key => {
+    let aws: AwsCompare | undefined;
+    if (both) {
+      if (!(key in remote!)) aws = 'not-in-aws';
+      else if (!(key in local!)) aws = 'not-on-machine';
+      else aws = local![key] === remote![key] ? 'matches' : 'differs';
+    }
 
-  const empty = files.filter((_, i) => cells[i] === 'empty');
-  if (empty.length === files.length) {
-    return `Empty in all ${files.length} files`;
-  }
+    // Compare what this machine has, falling back to the AWS copy
+    const value = local && key in local ? local[key] : remote![key];
+    const otherStates: OtherCompare[] = others.map(o => {
+      if (!(key in o.data)) return 'missing';
+      return o.data[key] === value ? 'same' : 'different';
+    });
 
-  const parts: string[] = [];
-  if (empty.length > 0) {
-    parts.push(`Empty in ${listFiles(empty)}`);
-  }
-
-  const groups = new Map<string, string[]>();
-  files.forEach((file, i) => {
-    if (cells[i] !== 'set') return;
-    const value = values[i]!;
-    groups.set(value, [...(groups.get(value) || []), file]);
-  });
-  const setFiles = [...groups.values()].flat();
-
-  if (groups.size === 1 && empty.length === 0) {
-    parts.push(`Same value in all ${files.length} files`);
-  } else if (groups.size === setFiles.length) {
-    if (setFiles.length > 1) parts.push('Each file has its own value');
-  } else {
-    const shared = [...groups.values()].filter(g => g.length > 1);
-    const alone = [...groups.values()].filter(g => g.length === 1).flat();
-    const sentence = shared.map(g => `${listFiles(g)} match`).join('; ');
-    const rest = alone.length === 0 ? '' : `, ${listFiles(alone)} ${alone.length === 1 ? 'is' : 'are'} different`;
-    parts.push(sentence + rest);
-  }
-
-  return parts.join('; ');
-}
-
-function buildSingle(input: ReportInput, file: string, remote: EnvData): ReportData['single'] {
-  const local = input.localFiles?.get(file);
-  const keys = [...new Set([...Object.keys(remote), ...Object.keys(local || {})])];
-
-  const rows: SingleRow[] = keys.map(key => {
-    const aws = awsState(remote, key);
-    let localState: LocalState;
-    if (!local) localState = 'no-file';
-    else if (!(key in local)) localState = 'not-local';
-    else if (aws === 'absent') localState = 'only-local';
-    else localState = local[key] === remote[key] ? 'matches' : 'differs';
-
-    return {
-      key,
-      aws,
-      local: localState,
-      example: exampleState(input.example, key),
-      attention: localState === 'differs' || localState === 'only-local' || localState === 'not-local',
-    };
+    return { key, aws, others: otherStates, attention: aws !== undefined && aws !== 'matches' };
   });
 
-  // Rows that need something done go first, then alphabetical
-  rows.sort((a, b) => Number(b.attention) - Number(a.attention) || a.key.localeCompare(b.key));
+  // AWS problems first, then keys another file is missing, then alphabetical
+  const rank = (r: CheckRow) => (r.attention ? 2 : 0) + (r.others.includes('missing') ? 1 : 0);
+  rows.sort((a, b) => rank(b) - rank(a) || a.key.localeCompare(b.key));
 
-  const named = (state: LocalState) => rows.filter(r => r.local === state).map(r => r.key);
   const fixes: string[] = [];
-  const onlyLocal = named('only-local');
-  const differs = named('differs');
-  const notLocal = named('not-local');
-  if (onlyLocal.length) {
-    fixes.push(`${listFiles(onlyLocal)} ${onlyLocal.length === 1 ? 'is' : 'are'} only on your machine. Run envrizz push to send ${onlyLocal.length === 1 ? 'it' : 'them'} to AWS.`);
-  }
-  if (differs.length) {
-    fixes.push(`${listFiles(differs)} ${differs.length === 1 ? 'has' : 'have'} a different value on your machine. Run envrizz push to send yours to AWS, or envrizz pull --overwrite to take the AWS copy.`);
-  }
-  if (notLocal.length) {
-    fixes.push(`${listFiles(notLocal)} ${notLocal.length === 1 ? 'is' : 'are'} in AWS but not on your machine. Run envrizz pull --overwrite to get ${notLocal.length === 1 ? 'it' : 'them'}.`);
-  }
-  if (!local) {
-    fixes.push(`There is no ${file} in this folder. Run envrizz pull to create it.`);
-  }
-  if (!input.example) {
-    fixes.push('There is no .env.example. Run envrizz generate-example to create one new developers can copy.');
-  } else if (rows.some(r => r.example === 'not-listed')) {
-    fixes.push('Some keys are not in .env.example. Run envrizz generate-example to add them.');
+  const named = (state: AwsCompare) => rows.filter(r => r.aws === state).map(r => r.key);
+  if (!remote) {
+    fixes.push(`${file} is not in AWS yet. Run envrizz push to store it.`);
+  } else if (!local) {
+    fixes.push(`${file} is not on your machine. Run envrizz pull to get it.`);
+  } else {
+    const notInAws = named('not-in-aws');
+    const differs = named('differs');
+    const notLocal = named('not-on-machine');
+    if (notInAws.length) {
+      fixes.push(`${listNames(notInAws)} ${isAre(notInAws)} only on your machine. Run envrizz push to send ${notInAws.length === 1 ? 'it' : 'them'} to AWS.`);
+    }
+    if (differs.length) {
+      fixes.push(`${listNames(differs)} ${differs.length === 1 ? 'has' : 'have'} a different value on your machine. Run envrizz push to send yours to AWS, or envrizz pull --overwrite to take the AWS copy.`);
+    }
+    if (notLocal.length) {
+      fixes.push(`${listNames(notLocal)} ${isAre(notLocal)} in AWS but not on your machine. Run envrizz pull --overwrite to get ${notLocal.length === 1 ? 'it' : 'them'}.`);
+    }
   }
 
-  return { file, rows, fixes };
-}
-
-function buildMulti(input: ReportInput, files: string[], remote: Map<string, EnvData>): ReportData['multi'] {
-  const keys = new Set<string>();
-  for (const data of remote.values()) Object.keys(data).forEach(k => keys.add(k));
-
-  const rows: MultiRow[] = [...keys].map(key => {
-    const cells = files.map(f => awsState(remote.get(f), key));
-    const values = files.map(f => remote.get(f)![key]);
-    return {
-      key,
-      cells,
-      example: exampleState(input.example, key),
-      meaning: describeRow(files, cells, values),
-      attention: cells.includes('absent'),
-    };
-  });
-
-  rows.sort((a, b) => Number(b.attention) - Number(a.attention) || a.key.localeCompare(b.key));
-  return { rows };
-}
-
-function buildFileList(awsFiles: string[], input: ReportInput): FileEntry[] {
-  const localNames = [...(input.localFiles?.keys() || [])];
-  const names = [...new Set([...awsFiles, ...localNames])].sort();
-  const list: FileEntry[] = names.map(file => ({
+  return {
     file,
-    onMachine: localNames.includes(file),
-    inAws: awsFiles.includes(file),
-    isExample: false,
-  }));
-  list.push({ file: '.env.example', onMachine: input.example !== undefined, inAws: false, isExample: true });
-  return list;
+    onMachine: local !== undefined,
+    inAws: remote !== undefined,
+    others: others.map(o => o.file),
+    rows,
+    fixes,
+  };
+}
+
+function buildExample(input: ReportInput): ExampleInfo {
+  const localNames = [...(input.localFiles?.keys() || [])];
+  const localData = localNames.map(n => input.localFiles!.get(n)!);
+  const keys = commonKeys(localData);
+  const allKeys = new Set(localData.flatMap(d => Object.keys(d)));
+  const listed = input.example ? Object.keys(input.example) : [];
+
+  return {
+    exists: input.example !== undefined,
+    keyCount: listed.length,
+    missing: input.example ? keys.filter(k => !(k in input.example!)) : [],
+    extra: listed.filter(k => !allKeys.has(k)),
+    sourceFiles: localNames,
+    preview: keys.length ? renderExample(keys, localNames, input.comments || {}, input.generatedAt) : '',
+  };
 }
 
 export function buildReport(input: ReportInput): ReportData {
   const remote = new EnvParser().parseFromAWS(input.awsData);
-  const files = [...remote.keys()].sort();
+  const local = input.localFiles || new Map<string, EnvData>();
+  const names = [...new Set([...remote.keys(), ...local.keys()])].sort();
 
-  const data: ReportData = {
+  const files: FileEntry[] = names.map(file => ({
+    file,
+    onMachine: local.has(file),
+    inAws: remote.has(file),
+    keyCount: Object.keys(local.get(file) || remote.get(file)!).length,
+  }));
+
+  // Each file is compared with what this machine has for the others
+  const source = (file: string) => local.get(file) || remote.get(file)!;
+  const checks = names.map(file => buildCheck(
+    file,
+    local.get(file),
+    remote.get(file),
+    names.filter(n => n !== file).map(n => ({ file: n, data: source(n) })),
+  ));
+
+  return {
     title: input.title,
     logo: input.logo,
     secretName: input.secretName,
@@ -218,16 +199,9 @@ export function buildReport(input: ReportInput): ReportData {
     generatedAt: input.generatedAt,
     lastChanged: input.lastChanged,
     files,
-    fileList: buildFileList(files, input),
+    checks,
+    example: buildExample(input),
   };
-
-  if (files.length === 1) {
-    data.single = buildSingle(input, files[0], remote.get(files[0])!);
-  } else if (files.length > 1) {
-    data.multi = buildMulti(input, files, remote);
-  }
-
-  return data;
 }
 
 // ── Product logo ────────────────────────────────────────────────────
@@ -301,7 +275,9 @@ const ICONS: Record<string, string> = {
   notEqual: '<path d="M5 9h14"/><path d="M5 15h14"/><path d="M19 5 5 19"/>',
   laptop: '<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>',
   cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+  minus: '<path d="M5 12h14"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
 };
 
 function icon(name: string, css: string): string {
@@ -312,89 +288,76 @@ function formatDate(date: Date): string {
   return date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-const AWS_CELL: Record<AwsState, string> = {
-  set: '<span class="state"><span class="dot dot-set"></span>Set</span>',
-  empty: '<span class="state"><span class="dot dot-empty"></span>Empty</span>',
-  absent: '<span class="state"><span class="dot dot-missing"></span>Not in AWS</span>',
-};
-
-const LOCAL_CELL: Record<LocalState, string> = {
-  'matches': `<span class="state">${icon('check', 'ok')}Matches AWS</span>`,
-  'differs': `<span class="state">${icon('notEqual', 'diff')}Different value</span>`,
-  'only-local': `<span class="state">${icon('laptop', 'warn')}Only here, not pushed</span>`,
-  'not-local': `<span class="state">${icon('cloud', 'warn')}Not on your machine</span>`,
-  'no-file': '<span class="state dim">No local file</span>',
-};
-
-const EXAMPLE_CELL: Record<ExampleState, string> = {
-  'listed': '<span class="state">Listed</span>',
-  'not-listed': '<span class="state warn-text">Not listed</span>',
-  'no-file': '<span class="state dim">No example file</span>',
-};
-
-const MATRIX_TAG: Record<AwsState, string> = {
-  set: '<span class="tag tag-set">Set</span>',
-  empty: '<span class="tag tag-empty">Empty</span>',
-  absent: '<span class="tag tag-missing">Missing</span>',
-};
-
-const EXAMPLE_TAG: Record<ExampleState, string> = {
-  'listed': '<span class="tag tag-set">Listed</span>',
-  'not-listed': '<span class="tag tag-missing">Missing</span>',
-  'no-file': '<span class="tag tag-na">No file</span>',
-};
-
-function renderFiles(list: FileEntry[]): string {
-  const rows = list.map(f => {
-    let machine: string;
-    let aws: string;
-    if (f.isExample) {
-      machine = f.onMachine ? `<span class="state">${icon('check', 'ok')}Yes</span>` : '<span class="state warn-text">No</span>';
-      aws = '<span class="state dim">Never stored in AWS. It is the template new developers copy</span>';
-    } else {
-      machine = f.onMachine
-        ? `<span class="state">${icon('check', 'ok')}Yes</span>`
-        : `<span class="state">${icon('cloud', 'warn')}No, run <code>envrizz pull</code> to get it</span>`;
-      aws = f.inAws
-        ? `<span class="state">${icon('check', 'ok')}Yes</span>`
-        : `<span class="state">${icon('laptop', 'warn')}No, run <code>envrizz push</code> to store it</span>`;
-    }
-    const attention = !f.isExample && f.onMachine !== f.inAws;
-    return `<tr${attention ? ' class="attention"' : ''}><td class="key"><code>${escapeHtml(f.file)}</code></td><td>${machine}</td><td>${aws}</td></tr>`;
-  }).join('\n');
-
-  return `<section class="card">
-  <h2>Files</h2>
-  <p class="sub">Every env file for this project, and where it is.</p>
-  <table class="keys">
-    <thead><tr><th>File</th><th>On your machine</th><th>In AWS</th></tr></thead>
-    <tbody>
-${rows}
-    </tbody>
-  </table>
-</section>`;
+// Command names in a sentence become code, after the sentence is escaped
+function withCommands(text: string): string {
+  return escapeHtml(text).replace(/envrizz [a-z-]+( --overwrite)?/g, m => `<code>${m}</code>`);
 }
 
-function renderSingle(single: NonNullable<ReportData['single']>): string {
-  const rows = single.rows.map(r => {
-    const css = r.local === 'differs' ? ' class="attention-serious"' : r.attention ? ' class="attention"' : '';
-    return `<tr${css}><td class="key"><code>${escapeHtml(r.key)}</code></td>` +
-      `<td>${AWS_CELL[r.aws]}</td><td>${LOCAL_CELL[r.local]}</td><td>${EXAMPLE_CELL[r.example]}</td></tr>`;
+const YES = `<span class="state">${icon('check', 'ok')}Yes</span>`;
+
+function renderFiles(files: FileEntry[]): string {
+  if (files.length === 0) {
+    return '<p class="note">No env files on this machine or in AWS. Run <code>envrizz push</code> from a folder with .env files.</p>';
+  }
+  const rows = files.map(f => {
+    const machine = f.onMachine ? YES : `<span class="state">${icon('cloud', 'warn')}No, run <code>envrizz pull</code> to get it</span>`;
+    const aws = f.inAws ? YES : `<span class="state">${icon('laptop', 'warn')}No, run <code>envrizz push</code> to store it</span>`;
+    const attention = f.onMachine !== f.inAws ? ' class="attention"' : '';
+    return `<tr${attention}><td class="key"><code>${escapeHtml(f.file)}</code></td><td>${machine}</td><td>${aws}</td><td class="num">${f.keyCount}</td></tr>`;
   }).join('\n');
 
-  const fixes = single.fixes
-    .map(f => `<p>${escapeHtml(f).replace(/envrizz [a-z-]+( --overwrite)?/g, m => `<code>${m}</code>`)}</p>`)
-    .join('\n');
-  const callout = single.fixes.length === 0 ? '' : `<div class="callout">${icon('info', '')}<div>
-${single.rows.some(r => r.attention) ? '<p>Keys that need attention are listed first.</p>' : ''}
-${fixes}
+  return `<p class="sub">Every env file for this project, and where it is.</p>
+<table class="keys">
+  <thead><tr><th>File</th><th>On your machine</th><th>In AWS</th><th class="num">Keys</th></tr></thead>
+  <tbody>
+${rows}
+  </tbody>
+</table>`;
+}
+
+const AWS_CELL: Record<AwsCompare, string> = {
+  'matches': `<span class="state">${icon('check', 'ok')}Matches</span>`,
+  'differs': `<span class="state">${icon('notEqual', 'diff')}Different value</span>`,
+  'not-in-aws': `<span class="state">${icon('laptop', 'warn')}Not in AWS</span>`,
+  'not-on-machine': `<span class="state">${icon('cloud', 'warn')}Not on your machine</span>`,
+};
+
+const OTHER_CELL: Record<OtherCompare, string> = {
+  'same': `<span class="state">${icon('check', 'ok')}Same</span>`,
+  'different': `<span class="state">${icon('notEqual', 'muted')}Different</span>`,
+  'missing': `<span class="state warn-text">${icon('minus', 'warn')}Missing there</span>`,
+};
+
+function whereLine(check: FileCheck): string {
+  if (check.onMachine && check.inAws) return 'On your machine and in AWS.';
+  if (check.onMachine) return 'Only on your machine.';
+  return 'Only in AWS.';
+}
+
+function renderCheck(check: FileCheck): string {
+  const showAws = check.onMachine && check.inAws;
+  const head = ['<th>Key</th>']
+    .concat(showAws ? ['<th>vs AWS</th>'] : [])
+    .concat(check.others.map(o => `<th>vs <code>${escapeHtml(o)}</code></th>`))
+    .join('');
+
+  const rows = check.rows.map(r => {
+    const css = r.aws === 'differs' ? ' class="attention-serious"' : r.attention ? ' class="attention"' : '';
+    const cells = (showAws ? [`<td>${AWS_CELL[r.aws!]}</td>`] : [])
+      .concat(r.others.map(o => `<td>${OTHER_CELL[o]}</td>`))
+      .join('');
+    return `<tr${css}><td class="key"><code>${escapeHtml(r.key)}</code></td>${cells}</tr>`;
+  }).join('\n');
+
+  const callout = check.fixes.length === 0 ? '' : `<div class="callout">${icon('info', '')}<div>
+${check.fixes.map(f => `<p>${withCommands(f)}</p>`).join('\n')}
 </div></div>`;
 
   return `<section class="card">
-  <h2><code>${escapeHtml(single.file)}</code></h2>
-  <p class="sub">The one file stored in AWS, key by key, compared with the copy on your machine.</p>
+  <h2><code>${escapeHtml(check.file)}</code></h2>
+  <p class="sub">${whereLine(check)} ${check.rows.length} ${check.rows.length === 1 ? 'key' : 'keys'}.</p>
   <table class="keys">
-    <thead><tr><th>Key</th><th>In AWS</th><th>On your machine</th><th>In .env.example</th></tr></thead>
+    <thead><tr>${head}</tr></thead>
     <tbody>
 ${rows}
     </tbody>
@@ -403,30 +366,38 @@ ${rows}
 </section>`;
 }
 
-function renderMulti(files: string[], multi: NonNullable<ReportData['multi']>): string {
-  const head = files.map(f => `<th class="file">${escapeHtml(f)}</th>`).join('');
-  const rows = multi.rows.map(r =>
-    `<tr><td class="key"><code>${escapeHtml(r.key)}</code></td>` +
-    r.cells.map(c => `<td>${MATRIX_TAG[c]}</td>`).join('') +
-    `<td>${EXAMPLE_TAG[r.example]}</td>` +
-    `<td class="meaning${r.attention ? ' warn' : ''}">${escapeHtml(r.meaning)}</td></tr>`
-  ).join('\n');
+function renderExampleTab(example: ExampleInfo): string {
+  const parts: string[] = [];
 
-  return `<section class="card">
-  <h2>Keys by file</h2>
-  <p class="sub">Each row is a key. Each column is a file stored in AWS, plus your <code>.env.example</code>.</p>
-  <table class="matrix">
-    <thead><tr><th class="keycol">Key</th>${head}<th class="file">.env.example</th><th class="keycol">What this means</th></tr></thead>
-    <tbody>
-${rows}
-    </tbody>
-  </table>
-  <div class="legend">
-    <span><span class="tag tag-set">Set</span>Has a value</span>
-    <span><span class="tag tag-empty">Empty</span>Listed with no value</span>
-    <span><span class="tag tag-missing">Missing</span>Not in that file</span>
-  </div>
-</section>`;
+  if (example.exists) {
+    parts.push(`<p class="sub">You have a <code>.env.example</code> with ${example.keyCount} ${example.keyCount === 1 ? 'key' : 'keys'}.</p>`);
+    if (example.missing.length) {
+      parts.push(`<p class="line">${icon('minus', 'warn')}Missing from it: ${example.missing.map(k => `<code>${escapeHtml(k)}</code>`).join(', ')}</p>`);
+    }
+    if (example.extra.length) {
+      parts.push(`<p class="line">${icon('info', 'muted')}Listed in it, but in none of your env files: ${example.extra.map(k => `<code>${escapeHtml(k)}</code>`).join(', ')}</p>`);
+    }
+    if (!example.missing.length && !example.extra.length) {
+      parts.push(`<p class="line">${icon('check', 'ok')}It lists every key your env files share.</p>`);
+    }
+  } else {
+    parts.push('<p class="sub">There is no <code>.env.example</code> in this folder yet.</p>');
+  }
+
+  if (example.preview) {
+    parts.push(`<div class="preview-head">
+  <span>What <code>envrizz generate-example</code> would write, from the keys in ${escapeHtml(listNames(example.sourceFiles))}:</span>
+  <button type="button" class="copy" data-copy="example-preview">${icon('copy', '')}<span>Copy</span></button>
+</div>
+<pre id="example-preview">${escapeHtml(example.preview)}</pre>
+<p class="note">Run <code>envrizz generate-example</code> in this folder to write the file. It also saves the descriptions in <code>envrizz.json</code>, and the pre-commit hook keeps the file up to date.</p>`);
+  } else if (example.sourceFiles.length) {
+    parts.push('<p class="note">Your env files share no keys, so there is nothing to put in a <code>.env.example</code>.</p>');
+  } else {
+    parts.push('<p class="note">There are no env files on this machine to build one from. Run <code>envrizz pull</code> first.</p>');
+  }
+
+  return parts.join('\n');
 }
 
 const STYLES = `
@@ -444,13 +415,12 @@ const STYLES = `
   --link: #1a5fd0;
   --good: #0ca30c;
   --warning: #fab219;
-  --warning-soft: #fff4dc;
   --serious: #ec835a;
   --neutral: #8a8984;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text-primary); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-code, .mono { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
+code, .mono, pre { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
 .icon { flex: none; vertical-align: -2px; }
 .page { max-width: 1080px; margin: 0 auto; padding: 32px 24px 56px; }
 header { display: flex; align-items: center; gap: 16px; padding-bottom: 20px; border-bottom: 3px solid var(--brand); margin-bottom: 18px; }
@@ -462,48 +432,83 @@ header p { margin: 0; color: var(--text-secondary); font-size: 15px; }
 .aws-link:hover { color: #0f4aa8; }
 .meta { display: flex; flex-wrap: wrap; gap: 6px 22px; color: var(--text-secondary); font-size: 13px; margin-bottom: 22px; }
 .meta strong { color: var(--text-primary); font-weight: 600; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 20px; }
+.tab { font: inherit; font-size: 15px; font-weight: 600; color: var(--text-secondary); background: none; border: 0; border-bottom: 3px solid transparent; padding: 10px 16px; margin-bottom: -1px; cursor: pointer; }
+.tab:hover { color: var(--text-primary); }
+.tab[aria-selected="true"] { color: var(--brand); border-bottom-color: var(--brand); }
+.tab:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 section.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px 24px; margin-bottom: 20px; }
 section.card h2 { margin: 0 0 2px; font-size: 18px; }
 section.card h2 code { font-size: 17px; }
-section.card .sub { margin: 0 0 16px; color: var(--text-secondary); font-size: 14px; }
-.note { color: var(--text-secondary); margin: 0; }
+.sub { margin: 0 0 16px; color: var(--text-secondary); font-size: 14px; }
+.note { color: var(--text-secondary); margin: 12px 0 0; font-size: 14px; }
+.line { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 14px; flex-wrap: wrap; }
 table.keys { width: 100%; border-collapse: collapse; }
 table.keys th, table.keys td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 table.keys thead th { font-size: 12px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .04em; border-bottom: 2px solid var(--border); }
-table.keys tbody tr:hover, table.matrix tbody tr:hover { background: var(--surface-2); }
-table.keys td.key code, table.matrix td.key code { font-weight: 600; }
+table.keys thead th code { text-transform: none; letter-spacing: 0; font-size: 12px; }
+table.keys .num { text-align: right; font-variant-numeric: tabular-nums; }
+table.keys tbody tr:hover { background: var(--surface-2); }
+table.keys td.key code { font-weight: 600; }
 tr.attention td.key { box-shadow: inset 3px 0 0 var(--warning); }
 tr.attention-serious td.key { box-shadow: inset 3px 0 0 var(--serious); }
 .state { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; white-space: nowrap; }
-.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
-.dot-set { background: var(--brand); }
-.dot-empty { background: transparent; border: 2px solid var(--neutral); }
-.dot-missing { background: transparent; border: 2px dashed var(--warning); }
+.state code, .note code, .sub code, .line code { background: var(--surface-2); border-radius: 4px; padding: 1px 6px; }
 .icon.ok { color: var(--good); }
 .icon.diff { color: var(--serious); }
 .icon.warn { color: #b07800; }
-.state.dim { color: var(--text-muted); }
+.icon.muted { color: var(--neutral); }
 .state.warn-text { color: #8a5d00; }
 .callout { display: flex; gap: 12px; align-items: flex-start; background: var(--brand-soft); border-radius: 10px; padding: 12px 16px; margin-top: 16px; font-size: 14px; }
 .callout .icon { color: var(--brand); margin-top: 2px; }
 .callout p { margin: 0 0 4px; }
 .callout p:last-child { margin-bottom: 0; }
 .callout code { background: #fff; border-radius: 4px; padding: 1px 6px; }
-.state code { background: var(--surface-2); border-radius: 4px; padding: 1px 6px; }
-table.matrix { width: 100%; border-collapse: collapse; }
-table.matrix th, table.matrix td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: center; vertical-align: middle; }
-table.matrix thead th { font-size: 12px; font-weight: 600; color: var(--text-secondary); border-bottom: 2px solid var(--border); }
-table.matrix thead th.file { font-family: "SF Mono", Menlo, Consolas, monospace; }
-table.matrix th.keycol, table.matrix td.key { text-align: left; }
-table.matrix td.meaning { text-align: left; color: var(--text-secondary); font-size: 14px; }
-table.matrix td.meaning.warn { color: var(--text-primary); box-shadow: inset 3px 0 0 var(--warning); }
-.tag { display: inline-block; min-width: 64px; border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 600; }
-.tag-set { background: var(--brand); color: #fff; }
-.tag-missing { background: var(--warning-soft); border: 1.5px dashed var(--warning); color: var(--text-primary); }
-.tag-empty { background: repeating-linear-gradient(45deg, var(--surface-2) 0 6px, #d9d7d2 6px 8px); color: var(--text-secondary); }
-.tag-na { color: var(--text-muted); font-weight: 500; }
-.legend { display: flex; gap: 8px 20px; flex-wrap: wrap; margin-top: 14px; font-size: 13px; color: var(--text-secondary); }
-.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 8px; font-size: 14px; color: var(--text-secondary); }
+.copy { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 14px; font-weight: 600; color: var(--brand); background: var(--surface); border: 1px solid var(--brand); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.copy:hover { background: var(--brand-soft); }
+pre { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 0; overflow-x: auto; line-height: 1.6; }
+[hidden] { display: none !important; }
+`;
+
+const SCRIPT = `
+(function () {
+  var tabs = document.querySelectorAll('.tab');
+  function show(name) {
+    tabs.forEach(function (t) {
+      var on = t.getAttribute('data-tab') === name;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById('panel-' + t.getAttribute('data-tab')).hidden = !on;
+    });
+  }
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function () {
+      show(t.getAttribute('data-tab'));
+      history.replaceState(null, '', '#' + t.getAttribute('data-tab'));
+    });
+  });
+  var start = location.hash.slice(1);
+  show(document.getElementById('panel-' + start) ? start : 'files');
+
+  document.querySelectorAll('[data-copy]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var text = document.getElementById(b.getAttribute('data-copy')).textContent;
+      var label = b.querySelector('span');
+      function done(msg) { label.textContent = msg; setTimeout(function () { label.textContent = 'Copy'; }, 1800); }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () { done('Copied'); }, function () { done('Copy failed'); });
+      } else {
+        var area = document.createElement('textarea');
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
+        done(document.execCommand('copy') ? 'Copied' : 'Copy failed');
+        area.remove();
+      }
+    });
+  });
+})();
 `;
 
 export function renderReport(data: ReportData): string {
@@ -513,11 +518,9 @@ export function renderReport(data: ReportData): string {
   const lastChanged = data.lastChanged
     ? `<span>Last changed in AWS <strong>${escapeHtml(formatDate(data.lastChanged))}</strong></span>`
     : '';
-
-  let body = renderFiles(data.fileList);
-  if (data.single) body += renderSingle(data.single);
-  else if (data.multi) body += renderMulti(data.files, data.multi);
-  else body += '<section class="card"><p class="note">This secret has no keys in it yet. Run <code>envrizz push</code> to fill it.</p></section>';
+  const checks = data.checks.length
+    ? data.checks.map(renderCheck).join('\n')
+    : '<section class="card"><p class="note">No env files to check yet.</p></section>';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -544,8 +547,26 @@ export function renderReport(data: ReportData): string {
   ${lastChanged}
   <span>Report made <strong>${escapeHtml(formatDate(data.generatedAt))}</strong></span>
 </div>
-${body}
+<nav class="tabs" role="tablist">
+  <button class="tab" role="tab" data-tab="files" aria-selected="true">Files</button>
+  <button class="tab" role="tab" data-tab="check" aria-selected="false">Environment check</button>
+  <button class="tab" role="tab" data-tab="example" aria-selected="false">.env.example</button>
+</nav>
+<div id="panel-files" role="tabpanel">
+<section class="card">
+${renderFiles(data.files)}
+</section>
 </div>
+<div id="panel-check" role="tabpanel" hidden>
+${checks}
+</div>
+<div id="panel-example" role="tabpanel" hidden>
+<section class="card">
+${renderExampleTab(data.example)}
+</section>
+</div>
+</div>
+<script>${SCRIPT}</script>
 </body>
 </html>
 `;

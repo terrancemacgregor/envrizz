@@ -7,153 +7,114 @@ import {
 } from './report';
 import { EnvData } from './env-parser';
 
+const aws = {
+  '.env.local.API_URL': 'https://api',
+  '.env.local.PORT': '3000',
+  '.env.local.TOKEN': 'aws-token-value',
+  '.env.prod.API_URL': 'https://prod-api',
+  '.env.prod.PORT': '3000',
+};
+
 function input(overrides: Partial<ReportInput> = {}): ReportInput {
   return {
     title: 'Catfish',
     secretName: 'catfish',
     region: 'us-east-1',
     generatedAt: new Date('2026-12-09T12:00:00Z'),
-    awsData: {
-      '.env.dev.PORT': '3000',
-      '.env.dev.DATABASE_URL': 'postgres://dev-secret-value',
-      '.env.dev.FLAGS': '',
-      '.env.staging.PORT': '3000',
-      '.env.staging.DATABASE_URL': 'postgres://staging-secret-value',
-      '.env.prod.PORT': '8080',
-      '.env.prod.DATABASE_URL': 'postgres://dev-secret-value',
-    },
+    awsData: aws,
+    localFiles: new Map<string, EnvData>([
+      ['.env.local', { API_URL: 'https://api', TOKEN: 'changed', NEW_KEY: 'x' }],
+      ['.env.test', { API_URL: 'https://test-api', TOKEN: 'changed', NEW_KEY: 'x' }],
+    ]),
     ...overrides,
   };
 }
 
-const singleAws = {
-  '.env.local.API_URL': 'https://api',
-  '.env.local.PORT': '3000',
-  '.env.local.TOKEN': 'aws-token-value',
-  '.env.local.EMPTY': '',
-};
+function check(data: ReturnType<typeof buildReport>, file: string) {
+  return data.checks.find(c => c.file === file)!;
+}
 
 describe('report', () => {
-  describe('several files', () => {
-    it('lists files sorted and keys with gaps first', () => {
+  describe('files', () => {
+    it('lists every env file, where it lives, and its key count', () => {
+      expect(buildReport(input()).files).toEqual([
+        { file: '.env.local', onMachine: true, inAws: true, keyCount: 3 },
+        { file: '.env.prod', onMachine: false, inAws: true, keyCount: 2 },
+        { file: '.env.test', onMachine: true, inAws: false, keyCount: 3 },
+      ]);
+    });
+  });
+
+  describe('environment check', () => {
+    it('compares a file with AWS and lists AWS problems first', () => {
+      const local = check(buildReport(input()), '.env.local');
+      expect(local.rows.map(r => [r.key, r.aws])).toEqual([
+        ['NEW_KEY', 'not-in-aws'],
+        ['PORT', 'not-on-machine'],
+        ['TOKEN', 'differs'],
+        ['API_URL', 'matches'],
+      ]);
+    });
+
+    it('compares a file with every other env file', () => {
+      const local = check(buildReport(input()), '.env.local');
+      expect(local.others).toEqual(['.env.prod', '.env.test']);
+      const byKey = Object.fromEntries(local.rows.map(r => [r.key, r.others]));
+      expect(byKey.API_URL).toEqual(['different', 'different']);
+      expect(byKey.TOKEN).toEqual(['missing', 'same']);
+      expect(byKey.PORT).toEqual(['same', 'missing']);
+    });
+
+    it('skips the AWS comparison for a file on one side only', () => {
       const data = buildReport(input());
-      expect(data.files).toEqual(['.env.dev', '.env.prod', '.env.staging']);
-      expect(data.single).toBeUndefined();
-      expect(data.multi!.rows.map(r => r.key)).toEqual(['FLAGS', 'DATABASE_URL', 'PORT']);
+      expect(check(data, '.env.test').rows.every(r => r.aws === undefined)).toBe(true);
+      expect(check(data, '.env.test').fixes).toEqual(['.env.test is not in AWS yet. Run envrizz push to store it.']);
+      expect(check(data, '.env.prod').fixes).toEqual(['.env.prod is not on your machine. Run envrizz pull to get it.']);
     });
 
-    it('describes each key in plain words that name the files', () => {
-      const rows = Object.fromEntries(buildReport(input()).multi!.rows.map(r => [r.key, r.meaning]));
-      expect(rows.FLAGS).toBe('Missing from .env.prod and .env.staging');
-      expect(rows.DATABASE_URL).toBe('.env.dev and .env.prod match, .env.staging is different');
-      expect(rows.PORT).toBe('.env.dev and .env.staging match, .env.prod is different');
-    });
-
-    it('says when every file has the same value or its own value', () => {
-      const same = buildReport(input({ awsData: { '.env.a.X': '1', '.env.b.X': '1' } }));
-      expect(same.multi!.rows[0].meaning).toBe('Same value in all 2 files');
-      const own = buildReport(input({ awsData: { '.env.a.X': '1', '.env.b.X': '2' } }));
-      expect(own.multi!.rows[0].meaning).toBe('Each file has its own value');
-      const empty = buildReport(input({ awsData: { '.env.a.X': '', '.env.b.X': '2' } }));
-      expect(empty.multi!.rows[0].meaning).toBe('Empty in .env.a');
-    });
-
-    it('shows whether each key is in .env.example', () => {
-      const data = buildReport(input({ example: { PORT: '' } }));
-      const rows = Object.fromEntries(data.multi!.rows.map(r => [r.key, r.example]));
-      expect(rows).toEqual({ FLAGS: 'not-listed', DATABASE_URL: 'not-listed', PORT: 'listed' });
-      expect(buildReport(input()).multi!.rows[0].example).toBe('no-file');
-    });
-  });
-
-  describe('one file', () => {
-    it('compares AWS with this machine and lists problems first', () => {
-      const data = buildReport(input({
-        awsData: singleAws,
-        localFiles: new Map<string, EnvData>([
-          ['.env.local', { API_URL: 'https://api', TOKEN: 'changed', NEW_KEY: 'x', EMPTY: '' }],
-        ]),
-      }));
-      expect(data.multi).toBeUndefined();
-      const rows = data.single!.rows.map(r => [r.key, r.aws, r.local]);
-      expect(rows).toEqual([
-        ['NEW_KEY', 'absent', 'only-local'],
-        ['PORT', 'set', 'not-local'],
-        ['TOKEN', 'set', 'differs'],
-        ['API_URL', 'set', 'matches'],
-        ['EMPTY', 'empty', 'matches'],
-      ]);
-    });
-
-    it('tells the user which command fixes each problem', () => {
-      const data = buildReport(input({
-        awsData: singleAws,
-        localFiles: new Map<string, EnvData>([['.env.local', { API_URL: 'https://api', NEW_KEY: 'x' }]]),
-      }));
-      const fixes = data.single!.fixes.join('\n');
+    it('names the command that fixes each AWS problem', () => {
+      const fixes = check(buildReport(input()), '.env.local').fixes.join('\n');
       expect(fixes).toContain('NEW_KEY is only on your machine. Run envrizz push');
-      expect(fixes).toContain('EMPTY, PORT and TOKEN are in AWS but not on your machine');
-      expect(fixes).toContain('There is no .env.example');
-    });
-
-    it('says when the file is not on this machine', () => {
-      const data = buildReport(input({ awsData: singleAws, localFiles: new Map() }));
-      expect(data.single!.rows.every(r => r.local === 'no-file')).toBe(true);
-      expect(data.single!.fixes).toContain('There is no .env.local in this folder. Run envrizz pull to create it.');
-    });
-
-    it('has no fixes when everything lines up', () => {
-      const local = { API_URL: 'https://api', PORT: '3000', TOKEN: 'aws-token-value', EMPTY: '' };
-      const data = buildReport(input({
-        awsData: singleAws,
-        localFiles: new Map<string, EnvData>([['.env.local', local]]),
-        example: { API_URL: '', PORT: '', TOKEN: '', EMPTY: '' },
-      }));
-      expect(data.single!.fixes).toEqual([]);
+      expect(fixes).toContain('TOKEN has a different value on your machine');
+      expect(fixes).toContain('PORT is in AWS but not on your machine');
     });
   });
 
-  describe('files list', () => {
-    it('lists every env file and where it lives', () => {
-      const data = buildReport(input({
-        awsData: singleAws,
-        localFiles: new Map<string, EnvData>([['.env.local', {}], ['.env.test', {}]]),
-      }));
-      expect(data.fileList).toEqual([
-        { file: '.env.local', onMachine: true, inAws: true, isExample: false },
-        { file: '.env.test', onMachine: true, inAws: false, isExample: false },
-        { file: '.env.example', onMachine: false, inAws: false, isExample: true },
-      ]);
-      const html = renderReport(data);
-      expect(html).toContain('<h2>Files</h2>');
-      expect(html).toContain('No, run <code>envrizz push</code> to store it');
+  describe('.env.example', () => {
+    it('previews the file generate-example would write when there is none', () => {
+      const example = buildReport(input({ comments: { API_URL: 'Where the API lives' } })).example;
+      expect(example.exists).toBe(false);
+      expect(example.sourceFiles).toEqual(['.env.local', '.env.test']);
+      expect(example.preview).toContain('# Keys common to: .env.local, .env.test');
+      expect(example.preview).toContain('# Where the API lives\nAPI_URL=\n');
+      expect(example.preview).toContain('# TODO: add description for TOKEN\nTOKEN=\n');
+      expect(example.preview).not.toContain('https://api');
+    });
+
+    it('lists keys missing from an existing .env.example and keys it has extra', () => {
+      const example = buildReport(input({ example: { API_URL: '', OLD_KEY: '' } })).example;
+      expect(example).toMatchObject({ exists: true, keyCount: 2, missing: ['TOKEN', 'NEW_KEY'], extra: ['OLD_KEY'] });
     });
   });
 
   describe('renderReport', () => {
     it('never writes a value into the HTML', () => {
-      const html = renderReport(buildReport(input({
-        awsData: singleAws,
-        localFiles: new Map<string, EnvData>([['.env.local', { TOKEN: 'local-only-secret' }]]),
-      })));
-      expect(html).not.toContain('aws-token-value');
-      expect(html).not.toContain('local-only-secret');
-      expect(html).not.toContain('https://api');
+      const html = renderReport(buildReport(input()));
+      for (const value of ['https://api', 'https://prod-api', 'https://test-api', 'aws-token-value', 'changed']) {
+        expect(html).not.toContain(value);
+      }
       expect(html).toContain('TOKEN');
-
-      const multi = renderReport(buildReport(input()));
-      expect(multi).not.toContain('dev-secret-value');
-      expect(multi).not.toContain('staging-secret-value');
-      expect(multi).not.toContain('8080');
     });
 
-    it('uses the product title, a plain AWS link, and light mode only', () => {
+    it('has the three tabs, the product title, and a plain AWS link', () => {
       const html = renderReport(buildReport(input()));
+      expect(html).toContain('data-tab="files"');
+      expect(html).toContain('data-tab="check"');
+      expect(html).toContain('data-tab="example"');
       expect(html).toContain('<h1>Catfish</h1>');
       expect(html).toContain('<p>Secrets report</p>');
       expect(html).toContain('class="aws-link" href="https://us-east-1.console.aws.amazon.com/secretsmanager/secret?name=catfish&amp;region=us-east-1"');
       expect(html).not.toContain('prefers-color-scheme');
-      expect(html).not.toContain('<script');
     });
 
     it('embeds the logo when there is one', () => {
@@ -164,16 +125,18 @@ describe('report', () => {
     it('escapes key names, file names, and the title', () => {
       const html = renderReport(buildReport(input({
         title: '<img src=x onerror=alert(1)>',
-        awsData: { '.env.dev.<script>alert(1)</script>': 'x' },
+        awsData: { '.env.dev.<b>KEY</b>': 'x' },
+        localFiles: new Map(),
       })));
-      expect(html).not.toContain('<script>alert(1)</script>');
+      expect(html).not.toContain('<b>KEY</b>');
       expect(html).not.toContain('<img src=x');
-      expect(html).toContain('&lt;script&gt;');
+      expect(html).toContain('&lt;b&gt;KEY&lt;/b&gt;');
     });
 
-    it('explains an empty secret', () => {
-      const html = renderReport(buildReport(input({ awsData: {} })));
-      expect(html).toContain('This secret has no keys in it yet');
+    it('explains when there are no env files anywhere', () => {
+      const html = renderReport(buildReport(input({ awsData: {}, localFiles: new Map() })));
+      expect(html).toContain('No env files on this machine or in AWS');
+      expect(html).toContain('There are no env files on this machine to build one from');
     });
   });
 
