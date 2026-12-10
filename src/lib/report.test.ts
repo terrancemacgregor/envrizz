@@ -80,6 +80,52 @@ describe('report', () => {
     });
   });
 
+  describe('grades', () => {
+    it('grades a file by how many keys are in sync', () => {
+      const local = check(buildReport(input()), '.env.local');
+      expect(local.grade).toMatchObject({ letter: 'F', inSync: 1, total: 4 });
+      expect(local.grade.summary).toBe('1 of 4 keys are in sync. Of the rest, 1 is not in AWS, 1 has a different value in AWS, 1 is in AWS but not on your machine and 3 are missing from another env file.');
+    });
+
+    it('gives an A when every key matches AWS and every other file', () => {
+      const data = buildReport(input({
+        awsData: { '.env.local.A': '1', '.env.local.B': '2' },
+        localFiles: new Map<string, EnvData>([['.env.local', { A: '1', B: '2' }]]),
+      }));
+      expect(data.checks[0].grade).toMatchObject({ letter: 'A', inSync: 2, total: 2, summary: '2 of 2 keys are in sync.' });
+    });
+
+    it('fails a file that is not in AWS at all', () => {
+      const test = check(buildReport(input()), '.env.test');
+      expect(test.grade.letter).toBe('F');
+      expect(test.grade.summary).toBe('Not stored in AWS yet, so none of its 3 keys are backed up.');
+    });
+
+    it('uses the letter cutoffs', () => {
+      const keys = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`K${i}`, 'v']));
+      const grade = (matching: number) => buildReport(input({
+        awsData: Object.fromEntries(Object.entries(keys(10)).map(([k, v], i) => [`.env.local.${k}`, i < matching ? v : 'other'])),
+        localFiles: new Map<string, EnvData>([['.env.local', keys(10)]]),
+      })).checks[0].grade.letter;
+      expect([grade(10), grade(9), grade(7), grade(5), grade(4)]).toEqual(['A', 'B', 'C', 'D', 'F']);
+    });
+  });
+
+  describe('variables', () => {
+    it('lists every variable and which files have it', () => {
+      const data = buildReport(input({ example: { API_URL: '' } }));
+      expect(data.variables).toEqual([
+        { key: 'API_URL', present: [true, true, true], inExample: true },
+        { key: 'NEW_KEY', present: [true, false, true], inExample: false },
+        { key: 'PORT', present: [false, true, false], inExample: false },
+        { key: 'TOKEN', present: [true, false, true], inExample: false },
+      ]);
+      const html = renderReport(data);
+      expect(html).toContain('data-panel="panel-variables"');
+      expect(html).toContain('2 of 3');
+    });
+  });
+
   describe('.env.example', () => {
     it('previews the file generate-example would write when there is none', () => {
       const example = buildReport(input({ comments: { API_URL: 'Where the API lives' } })).example;
@@ -108,9 +154,10 @@ describe('report', () => {
 
     it('has the three tabs, the product title, and a plain AWS link', () => {
       const html = renderReport(buildReport(input()));
-      expect(html).toContain('data-tab="files"');
-      expect(html).toContain('data-tab="check"');
-      expect(html).toContain('data-tab="example"');
+      expect(html).toContain('data-panel="panel-files"');
+      expect(html).toContain('data-panel="panel-check"');
+      expect(html).toContain('data-panel="panel-example"');
+      expect(html).toContain('data-group="env" data-panel="env-0"');
       expect(html).toContain('<h1>Catfish</h1>');
       expect(html).toContain('<p>Secrets report</p>');
       expect(html).toContain('class="aws-link" href="https://us-east-1.console.aws.amazon.com/secretsmanager/secret?name=catfish&amp;region=us-east-1"');

@@ -44,6 +44,16 @@ export interface CheckRow {
   attention: boolean;
 }
 
+export type GradeLetter = 'A' | 'B' | 'C' | 'D' | 'F';
+
+export interface Grade {
+  letter: GradeLetter;
+  // Keys that match AWS and that every other env file also has
+  inSync: number;
+  total: number;
+  summary: string;
+}
+
 export interface FileCheck {
   file: string;
   onMachine: boolean;
@@ -51,6 +61,14 @@ export interface FileCheck {
   others: string[];
   rows: CheckRow[];
   fixes: string[];
+  grade: Grade;
+}
+
+export interface VariableRow {
+  key: string;
+  // One entry per env file, in the order of ReportData.files
+  present: boolean[];
+  inExample?: boolean;
 }
 
 export interface ExampleInfo {
@@ -74,6 +92,7 @@ export interface ReportData {
   lastChanged?: Date;
   files: FileEntry[];
   checks: FileCheck[];
+  variables: VariableRow[];
   example: ExampleInfo;
 }
 
@@ -88,6 +107,47 @@ function listNames(names: string[]): string {
 
 function isAre(names: string[]): string {
   return names.length === 1 ? 'is' : 'are';
+}
+
+function letterFor(percent: number): GradeLetter {
+  if (percent >= 100) return 'A';
+  if (percent >= 85) return 'B';
+  if (percent >= 70) return 'C';
+  if (percent >= 50) return 'D';
+  return 'F';
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function gradeCheck(rows: CheckRow[], onMachine: boolean, inAws: boolean): Grade {
+  const total = rows.length;
+  if (onMachine && !inAws) {
+    return {
+      letter: total === 0 ? 'A' : 'F', inSync: 0, total,
+      summary: `Not stored in AWS yet, so none of its ${plural(total, 'key is', 'keys are')} backed up.`,
+    };
+  }
+
+  // A file only in AWS is backed up; it is graded on matching the other files
+  const awsOk = (r: CheckRow) => r.aws === undefined || r.aws === 'matches';
+  const inSync = rows.filter(r => awsOk(r) && !r.others.includes('missing')).length;
+  const percent = total === 0 ? 100 : (inSync / total) * 100;
+
+  const issues: string[] = [];
+  const count = (state: AwsCompare) => rows.filter(r => r.aws === state).length;
+  if (count('not-in-aws')) issues.push(`${plural(count('not-in-aws'), 'is', 'are')} not in AWS`);
+  if (count('differs')) issues.push(`${plural(count('differs'), 'has', 'have')} a different value in AWS`);
+  if (count('not-on-machine')) issues.push(`${plural(count('not-on-machine'), 'is', 'are')} in AWS but not on your machine`);
+  const missingElsewhere = rows.filter(r => r.others.includes('missing')).length;
+  if (missingElsewhere) issues.push(`${plural(missingElsewhere, 'is', 'are')} missing from another env file`);
+
+  const head = `${inSync} of ${plural(total, 'key is', 'keys are')} in sync.`;
+  return {
+    letter: letterFor(percent), inSync, total,
+    summary: issues.length ? `${head} Of the rest, ${listNames(issues)}.` : head,
+  };
 }
 
 function buildCheck(
@@ -149,6 +209,7 @@ function buildCheck(
     others: others.map(o => o.file),
     rows,
     fixes,
+    grade: gradeCheck(rows, local !== undefined, remote !== undefined),
   };
 }
 
@@ -190,6 +251,13 @@ export function buildReport(input: ReportInput): ReportData {
     names.filter(n => n !== file).map(n => ({ file: n, data: source(n) })),
   ));
 
+  const allKeys = [...new Set(names.flatMap(n => Object.keys(source(n))))].sort();
+  const variables: VariableRow[] = allKeys.map(key => ({
+    key,
+    present: names.map(n => key in source(n)),
+    inExample: input.example ? key in input.example : undefined,
+  }));
+
   return {
     title: input.title,
     logo: input.logo,
@@ -200,6 +268,7 @@ export function buildReport(input: ReportInput): ReportData {
     lastChanged: input.lastChanged,
     files,
     checks,
+    variables,
     example: buildExample(input),
   };
 }
@@ -277,6 +346,7 @@ const ICONS: Record<string, string> = {
   cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
   minus: '<path d="M5 12h14"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
 };
 
@@ -329,12 +399,16 @@ const OTHER_CELL: Record<OtherCompare, string> = {
 };
 
 function whereLine(check: FileCheck): string {
-  if (check.onMachine && check.inAws) return 'On your machine and in AWS.';
-  if (check.onMachine) return 'Only on your machine.';
-  return 'Only in AWS.';
+  if (check.onMachine && check.inAws) return 'On your machine and in AWS';
+  if (check.onMachine) return 'Only on your machine';
+  return 'Only in AWS';
 }
 
-function renderCheck(check: FileCheck): string {
+function gradeBadge(grade: Grade, size: 'small' | 'big'): string {
+  return `<span class="grade grade-${grade.letter} grade-${size}" aria-label="Grade ${grade.letter}">${grade.letter}</span>`;
+}
+
+function renderCheck(check: FileCheck, index: number): string {
   const showAws = check.onMachine && check.inAws;
   const head = ['<th>Key</th>']
     .concat(showAws ? ['<th>vs AWS</th>'] : [])
@@ -349,21 +423,71 @@ function renderCheck(check: FileCheck): string {
     return `<tr${css}><td class="key"><code>${escapeHtml(r.key)}</code></td>${cells}</tr>`;
   }).join('\n');
 
-  const callout = check.fixes.length === 0 ? '' : `<div class="callout">${icon('info', '')}<div>
+  const todo = check.fixes.length === 0
+    ? `<p class="line">${icon('check', 'ok')}Nothing to do. Every key matches.</p>`
+    : `<div class="callout">${icon('info', '')}<div>
+<p><strong>What to do</strong></p>
 ${check.fixes.map(f => `<p>${withCommands(f)}</p>`).join('\n')}
 </div></div>`;
 
-  return `<section class="card">
-  <h2><code>${escapeHtml(check.file)}</code></h2>
-  <p class="sub">${whereLine(check)} ${check.rows.length} ${check.rows.length === 1 ? 'key' : 'keys'}.</p>
+  return `<div id="env-${index}" role="tabpanel" hidden>
+<section class="card">
+  <div class="grade-head">
+    ${gradeBadge(check.grade, 'big')}
+    <div>
+      <h2><code>${escapeHtml(check.file)}</code></h2>
+      <p class="where">${whereLine(check)}</p>
+      <p class="grade-summary">${escapeHtml(check.grade.summary)}</p>
+    </div>
+  </div>
+  ${todo}
   <table class="keys">
     <thead><tr>${head}</tr></thead>
     <tbody>
 ${rows}
     </tbody>
   </table>
-  ${callout}
-</section>`;
+  <p class="note">A key is in sync when it matches AWS and every other env file has it. Grades: A is all keys, B is 85% or more, C 70%, D 50%, F below that or not in AWS.</p>
+</section>
+</div>`;
+}
+
+function renderChecks(checks: FileCheck[]): string {
+  if (checks.length === 0) {
+    return '<section class="card"><p class="note">No env files to check yet.</p></section>';
+  }
+  const tabs = checks.map((c, i) =>
+    `<button class="tab" role="tab" data-group="env" data-panel="env-${i}" aria-selected="${i === 0}"><code>${escapeHtml(c.file)}</code>${gradeBadge(c.grade, 'small')}</button>`
+  ).join('');
+  return `<nav class="tabs subtabs" role="tablist">${tabs}</nav>
+${checks.map(renderCheck).join('\n')}`;
+}
+
+function renderVariables(files: FileEntry[], variables: VariableRow[], exampleExists: boolean): string {
+  if (variables.length === 0) {
+    return '<p class="note">No variables yet.</p>';
+  }
+  const head = files.map(f => `<th class="center"><code>${escapeHtml(f.file)}</code></th>`).join('') +
+    `<th class="center"><code>.env.example</code></th><th class="num">Files</th>`;
+  const yes = `<span class="present" aria-label="Present">${icon('check', 'ok')}</span>`;
+  const no = '<span class="absent">Missing</span>';
+  const rows = variables.map(v => {
+    const count = v.present.filter(Boolean).length;
+    const example = !exampleExists ? '<span class="dim">No file</span>' : v.inExample ? yes : no;
+    const gap = count < files.length ? ' class="attention"' : '';
+    return `<tr${gap} data-key="${escapeHtml(v.key.toLowerCase())}"><td class="key"><code>${escapeHtml(v.key)}</code></td>` +
+      v.present.map(p => `<td class="center">${p ? yes : no}</td>`).join('') +
+      `<td class="center">${example}</td><td class="num">${count} of ${files.length}</td></tr>`;
+  }).join('\n');
+
+  return `<p class="sub">Every variable name, and which env files have it.</p>
+<label class="search">${icon('search', '')}<input id="variable-search" type="search" placeholder="Find a variable" aria-label="Find a variable"></label>
+<table class="keys" id="variable-table">
+  <thead><tr><th>Variable</th>${head}</tr></thead>
+  <tbody>
+${rows}
+  </tbody>
+</table>`;
 }
 
 function renderExampleTab(example: ExampleInfo): string {
@@ -468,28 +592,63 @@ tr.attention-serious td.key { box-shadow: inset 3px 0 0 var(--serious); }
 .copy { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 14px; font-weight: 600; color: var(--brand); background: var(--surface); border: 1px solid var(--brand); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .copy:hover { background: var(--brand-soft); }
 pre { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 0; overflow-x: auto; line-height: 1.6; }
+.subtabs { gap: 8px; border-bottom: 0; margin-bottom: 16px; flex-wrap: wrap; }
+.subtabs .tab { display: inline-flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 8px 12px; margin: 0; }
+.subtabs .tab[aria-selected="true"] { border-color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); color: var(--text-primary); }
+.subtabs .tab code { font-size: 14px; font-weight: 600; }
+.grade { display: inline-flex; align-items: center; justify-content: center; font-weight: 800; border-radius: 6px; color: #fff; flex: none; }
+.grade-small { width: 24px; height: 24px; font-size: 13px; }
+.grade-big { width: 64px; height: 64px; font-size: 34px; border-radius: 12px; }
+.grade-A, .grade-B { background: #0a7f0a; }
+.grade-C { background: #a86b00; }
+.grade-D { background: #c0532a; }
+.grade-F { background: #b02f2f; }
+.grade-head { display: flex; align-items: center; gap: 18px; margin-bottom: 16px; }
+.grade-head h2 { margin: 0; }
+.where { margin: 0; color: var(--text-secondary); font-size: 14px; }
+.grade-summary { margin: 4px 0 0; font-size: 15px; }
+.callout { margin-bottom: 16px; }
+table.keys .center { text-align: center; }
+.present .icon { width: 18px; height: 18px; }
+.absent { color: #8a5d00; font-size: 13px; font-weight: 600; }
+.dim { color: var(--text-muted); font-size: 13px; }
+.search { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin-bottom: 12px; color: var(--text-muted); }
+.search input { border: 0; outline: 0; font: inherit; font-size: 14px; width: 240px; background: transparent; color: var(--text-primary); }
+.search:focus-within { border-color: var(--brand); }
 [hidden] { display: none !important; }
 `;
 
 const SCRIPT = `
 (function () {
-  var tabs = document.querySelectorAll('.tab');
-  function show(name) {
-    tabs.forEach(function (t) {
-      var on = t.getAttribute('data-tab') === name;
+  function show(group, panelId) {
+    document.querySelectorAll('.tab[data-group="' + group + '"]').forEach(function (t) {
+      var on = t.getAttribute('data-panel') === panelId;
       t.setAttribute('aria-selected', String(on));
       t.tabIndex = on ? 0 : -1;
-      document.getElementById('panel-' + t.getAttribute('data-tab')).hidden = !on;
+      document.getElementById(t.getAttribute('data-panel')).hidden = !on;
     });
   }
-  tabs.forEach(function (t) {
+  document.querySelectorAll('.tab').forEach(function (t) {
     t.addEventListener('click', function () {
-      show(t.getAttribute('data-tab'));
-      history.replaceState(null, '', '#' + t.getAttribute('data-tab'));
+      var group = t.getAttribute('data-group');
+      show(group, t.getAttribute('data-panel'));
+      if (group === 'main') history.replaceState(null, '', '#' + t.getAttribute('data-panel').replace('panel-', ''));
     });
   });
-  var start = location.hash.slice(1);
-  show(document.getElementById('panel-' + start) ? start : 'files');
+  var start = 'panel-' + location.hash.slice(1);
+  show('main', document.getElementById(start) ? start : 'panel-files');
+  var firstEnv = document.querySelector('.tab[data-group="env"]');
+  if (firstEnv) show('env', firstEnv.getAttribute('data-panel'));
+
+  var search = document.getElementById('variable-search');
+  if (search) {
+    search.addEventListener('input', function () {
+      var q = search.value.trim().toLowerCase();
+      document.querySelectorAll('#variable-table tbody tr').forEach(function (row) {
+        row.hidden = q !== '' && row.getAttribute('data-key').indexOf(q) === -1;
+      });
+    });
+  }
 
   document.querySelectorAll('[data-copy]').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -518,9 +677,6 @@ export function renderReport(data: ReportData): string {
   const lastChanged = data.lastChanged
     ? `<span>Last changed in AWS <strong>${escapeHtml(formatDate(data.lastChanged))}</strong></span>`
     : '';
-  const checks = data.checks.length
-    ? data.checks.map(renderCheck).join('\n')
-    : '<section class="card"><p class="note">No env files to check yet.</p></section>';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -548,9 +704,10 @@ export function renderReport(data: ReportData): string {
   <span>Report made <strong>${escapeHtml(formatDate(data.generatedAt))}</strong></span>
 </div>
 <nav class="tabs" role="tablist">
-  <button class="tab" role="tab" data-tab="files" aria-selected="true">Files</button>
-  <button class="tab" role="tab" data-tab="check" aria-selected="false">Environment check</button>
-  <button class="tab" role="tab" data-tab="example" aria-selected="false">.env.example</button>
+  <button class="tab" role="tab" data-group="main" data-panel="panel-files" aria-selected="true">Files</button>
+  <button class="tab" role="tab" data-group="main" data-panel="panel-check" aria-selected="false">Environment check</button>
+  <button class="tab" role="tab" data-group="main" data-panel="panel-variables" aria-selected="false">Variables</button>
+  <button class="tab" role="tab" data-group="main" data-panel="panel-example" aria-selected="false">.env.example</button>
 </nav>
 <div id="panel-files" role="tabpanel">
 <section class="card">
@@ -558,7 +715,12 @@ ${renderFiles(data.files)}
 </section>
 </div>
 <div id="panel-check" role="tabpanel" hidden>
-${checks}
+${renderChecks(data.checks)}
+</div>
+<div id="panel-variables" role="tabpanel" hidden>
+<section class="card">
+${renderVariables(data.files, data.variables, data.example.exists)}
+</section>
 </div>
 <div id="panel-example" role="tabpanel" hidden>
 <section class="card">
