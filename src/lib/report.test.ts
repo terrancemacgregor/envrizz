@@ -112,17 +112,28 @@ describe('report', () => {
   });
 
   describe('variables', () => {
-    it('lists every variable and which files have it', () => {
+    it('lists variable names on this machine and in AWS separately', () => {
       const data = buildReport(input({ example: { API_URL: '' } }));
-      expect(data.variables).toEqual([
-        { key: 'API_URL', present: [true, true, true], inExample: true },
-        { key: 'NEW_KEY', present: [true, false, true], inExample: false },
-        { key: 'PORT', present: [false, true, false], inExample: false },
-        { key: 'TOKEN', present: [true, false, true], inExample: false },
-      ]);
+      expect(data.variables.local).toEqual({
+        files: ['.env.local', '.env.test'],
+        rows: [
+          { key: 'API_URL', present: [true, true], inExample: true },
+          { key: 'NEW_KEY', present: [true, true], inExample: false },
+          { key: 'TOKEN', present: [true, true], inExample: false },
+        ],
+      });
+      expect(data.variables.aws).toEqual({
+        files: ['.env.local', '.env.prod'],
+        rows: [
+          { key: 'API_URL', present: [true, true], inExample: undefined },
+          { key: 'PORT', present: [true, true], inExample: undefined },
+          { key: 'TOKEN', present: [true, false], inExample: undefined },
+        ],
+      });
       const html = renderReport(data);
-      expect(html).toContain('data-panel="panel-variables"');
-      expect(html).toContain('2 of 3');
+      expect(html).toContain('data-panel="vars-local"');
+      expect(html).toContain('data-panel="vars-aws"');
+      expect(html).toContain('1 of 2');
     });
   });
 

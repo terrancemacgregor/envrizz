@@ -66,9 +66,15 @@ export interface FileCheck {
 
 export interface VariableRow {
   key: string;
-  // One entry per env file, in the order of ReportData.files
+  // One entry per file, in the order of its VariableSet's files
   present: boolean[];
   inExample?: boolean;
+}
+
+// Which files have which variable names, on one side: this machine or AWS
+export interface VariableSet {
+  files: string[];
+  rows: VariableRow[];
 }
 
 export interface ExampleInfo {
@@ -92,7 +98,7 @@ export interface ReportData {
   lastChanged?: Date;
   files: FileEntry[];
   checks: FileCheck[];
-  variables: VariableRow[];
+  variables: { local: VariableSet; aws: VariableSet };
   example: ExampleInfo;
 }
 
@@ -251,12 +257,19 @@ export function buildReport(input: ReportInput): ReportData {
     names.filter(n => n !== file).map(n => ({ file: n, data: source(n) })),
   ));
 
-  const allKeys = [...new Set(names.flatMap(n => Object.keys(source(n))))].sort();
-  const variables: VariableRow[] = allKeys.map(key => ({
-    key,
-    present: names.map(n => key in source(n)),
-    inExample: input.example ? key in input.example : undefined,
-  }));
+  const variableSet = (side: Map<string, EnvData>, withExample: boolean): VariableSet => {
+    const sideFiles = [...side.keys()].sort();
+    const keys = [...new Set(sideFiles.flatMap(f => Object.keys(side.get(f)!)))].sort();
+    return {
+      files: sideFiles,
+      rows: keys.map(key => ({
+        key,
+        present: sideFiles.map(f => key in side.get(f)!),
+        inExample: withExample && input.example ? key in input.example : undefined,
+      })),
+    };
+  };
+  const variables = { local: variableSet(local, true), aws: variableSet(remote, false) };
 
   return {
     title: input.title,
@@ -463,31 +476,45 @@ function renderChecks(checks: FileCheck[]): string {
 ${checks.map(renderCheck).join('\n')}`;
 }
 
-function renderVariables(files: FileEntry[], variables: VariableRow[], exampleExists: boolean): string {
-  if (variables.length === 0) {
-    return '<p class="note">No variables yet.</p>';
-  }
-  const head = files.map(f => `<th class="center"><code>${escapeHtml(f.file)}</code></th>`).join('') +
-    `<th class="center"><code>.env.example</code></th><th class="num">Files</th>`;
+function renderVariableTable(set: VariableSet, id: string, exampleExists: boolean | undefined, empty: string): string {
+  if (set.rows.length === 0) return `<p class="note">${empty}</p>`;
   const yes = `<span class="present" aria-label="Present">${icon('check', 'ok')}</span>`;
   const no = '<span class="absent">Missing</span>';
-  const rows = variables.map(v => {
+  const withExample = exampleExists !== undefined;
+  const head = set.files.map(f => `<th class="center"><code>${escapeHtml(f)}</code></th>`).join('') +
+    (withExample ? '<th class="center"><code>.env.example</code></th>' : '') + '<th class="num">Files</th>';
+
+  const rows = set.rows.map(v => {
     const count = v.present.filter(Boolean).length;
-    const example = !exampleExists ? '<span class="dim">No file</span>' : v.inExample ? yes : no;
-    const gap = count < files.length ? ' class="attention"' : '';
+    const example = !withExample ? '' : `<td class="center">${!exampleExists ? '<span class="dim">No file</span>' : v.inExample ? yes : no}</td>`;
+    const gap = count < set.files.length ? ' class="attention"' : '';
     return `<tr${gap} data-key="${escapeHtml(v.key.toLowerCase())}"><td class="key"><code>${escapeHtml(v.key)}</code></td>` +
       v.present.map(p => `<td class="center">${p ? yes : no}</td>`).join('') +
-      `<td class="center">${example}</td><td class="num">${count} of ${files.length}</td></tr>`;
+      `${example}<td class="num">${count} of ${set.files.length}</td></tr>`;
   }).join('\n');
 
-  return `<p class="sub">Every variable name, and which env files have it.</p>
-<label class="search">${icon('search', '')}<input id="variable-search" type="search" placeholder="Find a variable" aria-label="Find a variable"></label>
-<table class="keys" id="variable-table">
+  return `<table class="keys variable-table" id="${id}">
   <thead><tr><th>Variable</th>${head}</tr></thead>
   <tbody>
 ${rows}
   </tbody>
 </table>`;
+}
+
+function renderVariables(variables: ReportData['variables'], exampleExists: boolean): string {
+  return `<nav class="tabs subtabs" role="tablist">
+  <button class="tab" role="tab" data-group="vars" data-panel="vars-local" aria-selected="true">On your machine</button>
+  <button class="tab" role="tab" data-group="vars" data-panel="vars-aws" aria-selected="false">In AWS</button>
+</nav>
+<label class="search">${icon('search', '')}<input id="variable-search" type="search" placeholder="Find a variable" aria-label="Find a variable"></label>
+<div id="vars-local" role="tabpanel">
+<p class="sub">Every variable name in the env files on your machine, and which files have it.</p>
+${renderVariableTable(variables.local, 'variables-local', exampleExists, 'No env files on your machine. Run <code>envrizz pull</code> to get them.')}
+</div>
+<div id="vars-aws" role="tabpanel" hidden>
+<p class="sub">Every variable name stored in AWS, and which files have it.</p>
+${renderVariableTable(variables.aws, 'variables-aws', undefined, 'Nothing is stored in AWS yet. Run <code>envrizz push</code> to store your env files.')}
+</div>`;
 }
 
 function renderExampleTab(example: ExampleInfo): string {
@@ -637,14 +664,16 @@ const SCRIPT = `
   });
   var start = 'panel-' + location.hash.slice(1);
   show('main', document.getElementById(start) ? start : 'panel-files');
-  var firstEnv = document.querySelector('.tab[data-group="env"]');
-  if (firstEnv) show('env', firstEnv.getAttribute('data-panel'));
+  ['env', 'vars'].forEach(function (group) {
+    var first = document.querySelector('.tab[data-group="' + group + '"]');
+    if (first) show(group, first.getAttribute('data-panel'));
+  });
 
   var search = document.getElementById('variable-search');
   if (search) {
     search.addEventListener('input', function () {
       var q = search.value.trim().toLowerCase();
-      document.querySelectorAll('#variable-table tbody tr').forEach(function (row) {
+      document.querySelectorAll('.variable-table tbody tr').forEach(function (row) {
         row.hidden = q !== '' && row.getAttribute('data-key').indexOf(q) === -1;
       });
     });
@@ -719,7 +748,7 @@ ${renderChecks(data.checks)}
 </div>
 <div id="panel-variables" role="tabpanel" hidden>
 <section class="card">
-${renderVariables(data.files, data.variables, data.example.exists)}
+${renderVariables(data.variables, data.example.exists)}
 </section>
 </div>
 <div id="panel-example" role="tabpanel" hidden>

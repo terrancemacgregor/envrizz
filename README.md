@@ -144,7 +144,7 @@ Creates a `.env.example` with keys common to all your `.env` files. Comments com
 npx envrizz report
 ```
 
-Writes `envrizz-report.html`, a secrets report with your product's name and logo and a link to the secret in AWS. It has four tabs. **Files** lists every env file and whether it is on your machine, in AWS, or both. **Environment check** has a tab per env file with a grade from A to F, comparing it key by key with its AWS copy and with your other env files, problems first, with the command that fixes each one. **Variables** lists every variable name and which env files have it. **.env.example** shows what is missing from your example file, or what `envrizz generate-example` would write, with a button to copy it. Values never go in the report. Use `-o <file>` to write it somewhere else.
+Writes `envrizz-report.html`, a secrets report with your product's name and logo and a link to the secret in AWS. It has four tabs. **Files** lists every env file and whether it is on your machine, in AWS, or both. **Environment check** has a tab per env file with a grade from A to F, comparing it key by key with its AWS copy and with your other env files, problems first, with the command that fixes each one. **Variables** lists every variable name and which env files have it, in one tab for your machine and one for AWS. **.env.example** shows what is missing from your example file, or what `envrizz generate-example` would write, with a button to copy it. Values never go in the report. Use `-o <file>` to write it somewhere else.
 
 The name and logo come from your app's icon (`app/icon.svg`, `public/logo.svg` and similar, in the project or one folder down). To pick them yourself, set `reportTitle` and `reportLogo` in `envrizz.json`.
 
