@@ -1,3 +1,14 @@
+# [4.1.0](https://github.com/terrancemacgregor/envrizz/compare/v4.0.2...v4.1.0) (2026-12-10)
+
+### Features
+
+* add envrizz report, an HTML view of the keys in AWS ([453c677](https://github.com/terrancemacgregor/envrizz/commit/453c67746c2becd81e5b2c87bd9c01bbfac7ce5a))
+* grade each env file and add a Variables tab to the report ([786d4a3](https://github.com/terrancemacgregor/envrizz/commit/786d4a30e289b825c043f94618df8ed3a4de1ccc))
+* list every env file in the report and where it lives ([407c78e](https://github.com/terrancemacgregor/envrizz/commit/407c78e38d68aee20f8b21d02d1336da52dcb27a))
+* redesign the report as a plain secrets report ([4d5ae19](https://github.com/terrancemacgregor/envrizz/commit/4d5ae191c203896db7e7501894a0089e11bc24b7))
+* split the report into Files, Environment check, and .env.example tabs ([8ec330e](https://github.com/terrancemacgregor/envrizz/commit/8ec330e5439280061c11ad8803b3a07b77627d4b))
+* split the report's Variables tab into this machine and AWS ([c375e5f](https://github.com/terrancemacgregor/envrizz/commit/c375e5f41e5e479af2da5d3af78b805437583b58))
+
 ## [4.0.2](https://github.com/terrancemacgregor/envrizz/compare/v4.0.1...v4.0.2) (2026-12-09)
 
 ### Bug Fixes
