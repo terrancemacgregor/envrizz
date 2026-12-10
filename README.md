@@ -348,7 +348,7 @@ If you find a security issue, please email terrance.macgregor@gmail.com instead 
 
 ### Test Suite
 
-121 tests across 6 suites:
+122 tests across 6 suites:
 
 | Suite | Tests | Type |
 |-------|-------|------|
@@ -356,7 +356,7 @@ If you find a security issue, please email terrance.macgregor@gmail.com instead 
 | EnvParser (fuzz) | 12 | Property-based |
 | ConfigManager | 13 | Unit |
 | AWSSecretsManager | 17 | Unit (mocked) |
-| Report | 17 | Unit |
+| Report | 18 | Unit |
 | CLI | 25 | Integration |
 
 ```bash

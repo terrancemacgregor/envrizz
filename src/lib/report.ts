@@ -41,6 +41,13 @@ export interface MultiRow {
   attention: boolean;
 }
 
+export interface FileEntry {
+  file: string;
+  onMachine: boolean;
+  inAws: boolean;
+  isExample: boolean;
+}
+
 export interface ReportData {
   title: string;
   logo?: ReportLogo;
@@ -50,6 +57,8 @@ export interface ReportData {
   generatedAt: Date;
   lastChanged?: Date;
   files: string[];
+  // Every env file for the project, wherever it lives
+  fileList: FileEntry[];
   single?: { file: string; rows: SingleRow[]; fixes: string[] };
   multi?: { rows: MultiRow[] };
 }
@@ -183,6 +192,19 @@ function buildMulti(input: ReportInput, files: string[], remote: Map<string, Env
   return { rows };
 }
 
+function buildFileList(awsFiles: string[], input: ReportInput): FileEntry[] {
+  const localNames = [...(input.localFiles?.keys() || [])];
+  const names = [...new Set([...awsFiles, ...localNames])].sort();
+  const list: FileEntry[] = names.map(file => ({
+    file,
+    onMachine: localNames.includes(file),
+    inAws: awsFiles.includes(file),
+    isExample: false,
+  }));
+  list.push({ file: '.env.example', onMachine: input.example !== undefined, inAws: false, isExample: true });
+  return list;
+}
+
 export function buildReport(input: ReportInput): ReportData {
   const remote = new EnvParser().parseFromAWS(input.awsData);
   const files = [...remote.keys()].sort();
@@ -196,6 +218,7 @@ export function buildReport(input: ReportInput): ReportData {
     generatedAt: input.generatedAt,
     lastChanged: input.lastChanged,
     files,
+    fileList: buildFileList(files, input),
   };
 
   if (files.length === 1) {
@@ -321,6 +344,37 @@ const EXAMPLE_TAG: Record<ExampleState, string> = {
   'no-file': '<span class="tag tag-na">No file</span>',
 };
 
+function renderFiles(list: FileEntry[]): string {
+  const rows = list.map(f => {
+    let machine: string;
+    let aws: string;
+    if (f.isExample) {
+      machine = f.onMachine ? `<span class="state">${icon('check', 'ok')}Yes</span>` : '<span class="state warn-text">No</span>';
+      aws = '<span class="state dim">Never stored in AWS. It is the template new developers copy</span>';
+    } else {
+      machine = f.onMachine
+        ? `<span class="state">${icon('check', 'ok')}Yes</span>`
+        : `<span class="state">${icon('cloud', 'warn')}No, run <code>envrizz pull</code> to get it</span>`;
+      aws = f.inAws
+        ? `<span class="state">${icon('check', 'ok')}Yes</span>`
+        : `<span class="state">${icon('laptop', 'warn')}No, run <code>envrizz push</code> to store it</span>`;
+    }
+    const attention = !f.isExample && f.onMachine !== f.inAws;
+    return `<tr${attention ? ' class="attention"' : ''}><td class="key"><code>${escapeHtml(f.file)}</code></td><td>${machine}</td><td>${aws}</td></tr>`;
+  }).join('\n');
+
+  return `<section class="card">
+  <h2>Files</h2>
+  <p class="sub">Every env file for this project, and where it is.</p>
+  <table class="keys">
+    <thead><tr><th>File</th><th>On your machine</th><th>In AWS</th></tr></thead>
+    <tbody>
+${rows}
+    </tbody>
+  </table>
+</section>`;
+}
+
 function renderSingle(single: NonNullable<ReportData['single']>): string {
   const rows = single.rows.map(r => {
     const css = r.local === 'differs' ? ' class="attention-serious"' : r.attention ? ' class="attention"' : '';
@@ -338,7 +392,7 @@ ${fixes}
 
   return `<section class="card">
   <h2><code>${escapeHtml(single.file)}</code></h2>
-  <p class="sub">The one file stored in this secret, compared with the copy on your machine.</p>
+  <p class="sub">The one file stored in AWS, key by key, compared with the copy on your machine.</p>
   <table class="keys">
     <thead><tr><th>Key</th><th>In AWS</th><th>On your machine</th><th>In .env.example</th></tr></thead>
     <tbody>
@@ -435,6 +489,7 @@ tr.attention-serious td.key { box-shadow: inset 3px 0 0 var(--serious); }
 .callout p { margin: 0 0 4px; }
 .callout p:last-child { margin-bottom: 0; }
 .callout code { background: #fff; border-radius: 4px; padding: 1px 6px; }
+.state code { background: var(--surface-2); border-radius: 4px; padding: 1px 6px; }
 table.matrix { width: 100%; border-collapse: collapse; }
 table.matrix th, table.matrix td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: center; vertical-align: middle; }
 table.matrix thead th { font-size: 12px; font-weight: 600; color: var(--text-secondary); border-bottom: 2px solid var(--border); }
@@ -459,10 +514,10 @@ export function renderReport(data: ReportData): string {
     ? `<span>Last changed in AWS <strong>${escapeHtml(formatDate(data.lastChanged))}</strong></span>`
     : '';
 
-  let body: string;
-  if (data.single) body = renderSingle(data.single);
-  else if (data.multi) body = renderMulti(data.files, data.multi);
-  else body = '<section class="card"><p class="note">This secret has no keys in it yet. Run <code>envrizz push</code> to fill it.</p></section>';
+  let body = renderFiles(data.fileList);
+  if (data.single) body += renderSingle(data.single);
+  else if (data.multi) body += renderMulti(data.files, data.multi);
+  else body += '<section class="card"><p class="note">This secret has no keys in it yet. Run <code>envrizz push</code> to fill it.</p></section>';
 
   return `<!DOCTYPE html>
 <html lang="en">

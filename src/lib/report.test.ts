@@ -113,6 +113,23 @@ describe('report', () => {
     });
   });
 
+  describe('files list', () => {
+    it('lists every env file and where it lives', () => {
+      const data = buildReport(input({
+        awsData: singleAws,
+        localFiles: new Map<string, EnvData>([['.env.local', {}], ['.env.test', {}]]),
+      }));
+      expect(data.fileList).toEqual([
+        { file: '.env.local', onMachine: true, inAws: true, isExample: false },
+        { file: '.env.test', onMachine: true, inAws: false, isExample: false },
+        { file: '.env.example', onMachine: false, inAws: false, isExample: true },
+      ]);
+      const html = renderReport(data);
+      expect(html).toContain('<h2>Files</h2>');
+      expect(html).toContain('No, run <code>envrizz push</code> to store it');
+    });
+  });
+
   describe('renderReport', () => {
     it('never writes a value into the HTML', () => {
       const html = renderReport(buildReport(input({
