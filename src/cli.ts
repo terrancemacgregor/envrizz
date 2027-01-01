@@ -6,24 +6,27 @@ import * as path from 'path';
 import { EnvData, EnvParser } from './lib/env-parser';
 import { buildReport, renderReport, findProductLogo, loadLogo, logoTitle } from './lib/report';
 import { commonKeys as getCommonKeys, renderExample } from './lib/example';
-import { AWSSecretsManager } from './lib/aws-secrets';
+import { createStore, parseStoreType, STORE_TYPES } from './lib/secret-store';
 import { ConfigManager } from './lib/config';
 
 const pkg = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8')
 );
 
+const STORE_HELP = `Where to keep variables: ${STORE_TYPES.join(' or ')}`;
+
 const program = new Command();
 
 program
   .name('envrizz')
-  .description('Give your .env files that rizz! Sync them with AWS Secrets Manager')
+  .description('Give your .env files that rizz! Sync them with AWS Secrets Manager or Parameter Store')
   .version(pkg.version);
 
 program
   .command('push')
-  .description('Upload all .env files to AWS Secrets Manager')
+  .description('Upload all .env files to AWS')
   .option('-p, --project <name>', 'Project name for the secret')
+  .option('-s, --store <type>', STORE_HELP)
   .option('-r, --region <region>', 'AWS region')
   .option('--profile <profile>', 'AWS SSO profile')
   .action(async (options) => {
@@ -56,16 +59,15 @@ program
 
       const formatted = parser.formatForAWS(variables);
       
-      const awsManager = new AWSSecretsManager({
+      const store = createStore(options.store || config.store, {
         region,
         profile,
         accountId: config.awsAccountId
       });
 
-      await awsManager.uploadSecret(projectName, formatted);
-      console.log('\u2714 Successfully synced to AWS Secrets Manager');
-      const secretUrl = `https://${region}.console.aws.amazon.com/secretsmanager/secret?name=${encodeURIComponent(projectName)}&region=${region}`;
-      console.log(`\u2192 View in AWS: ${secretUrl}`);
+      await store.uploadSecret(projectName, formatted);
+      console.log(`\u2714 Successfully synced to ${store.label}`);
+      console.log(`\u2192 View in AWS: ${store.consoleUrl(projectName)}`);
 
     } catch (error) {
       console.error('Error:', error);
@@ -75,8 +77,9 @@ program
 
 program
   .command('pull')
-  .description('Download .env files from AWS Secrets Manager')
+  .description('Download .env files from AWS')
   .option('-p, --project <name>', 'Project name for the secret')
+  .option('-s, --store <type>', STORE_HELP)
   .option('-r, --region <region>', 'AWS region')
   .option('--profile <profile>', 'AWS SSO profile')
   .option('-o, --overwrite', 'Overwrite existing .env files')
@@ -93,13 +96,13 @@ program
       console.log(`Using AWS profile: ${profile}`);
       console.log(`Region: ${region}`);
 
-      const awsManager = new AWSSecretsManager({
+      const store = createStore(options.store || config.store, {
         region,
         profile,
         accountId: config.awsAccountId
       });
 
-      const secretData = await awsManager.getSecret(projectName);
+      const secretData = await store.getSecret(projectName);
       
       const parser = new EnvParser();
       const fileMap = parser.parseFromAWS(secretData);
@@ -126,7 +129,7 @@ program
         console.log(`  - ${fileName}: ${options.overwrite ? 'overwritten' : 'created'} (${Object.keys(envData).length} variables)`);
       }
 
-      console.log('\u2714 Successfully pulled from AWS Secrets Manager');
+      console.log(`\u2714 Successfully pulled from ${store.label}`);
 
     } catch (error) {
       console.error('Error:', error);
@@ -138,7 +141,17 @@ program
   .command('init')
   .description('Initialize env-sync configuration')
   .option('-p, --project <name>', 'Project name')
+  .option('-s, --store <type>', STORE_HELP)
   .action((options) => {
+    if (options.store) {
+      try {
+        parseStoreType(options.store);
+      } catch (error) {
+        console.error((error as Error).message);
+        process.exit(1);
+      }
+    }
+
     const configManager = new ConfigManager();
     const config = configManager.getConfig();
     const defaults = configManager.getDefaultConfig();
@@ -148,6 +161,10 @@ program
 
     if (options.project) {
       merged.projectName = options.project;
+    }
+
+    if (options.store) {
+      merged.store = options.store;
     }
 
     configManager.saveConfig(merged);
@@ -418,6 +435,7 @@ program
   .command('report')
   .description('Write an HTML secrets report: which keys are where, never the values')
   .option('-p, --project <name>', 'Project name for the secret')
+  .option('-s, --store <type>', STORE_HELP)
   .option('-r, --region <region>', 'AWS region')
   .option('--profile <profile>', 'AWS profile')
   .option('-o, --output <file>', 'Where to write the report', 'envrizz-report.html')
@@ -432,14 +450,14 @@ program
 
       console.log(`Reading project: ${projectName}`);
 
-      const awsManager = new AWSSecretsManager({
+      const store = createStore(options.store || config.store, {
         region,
         profile,
         accountId: config.awsAccountId
       });
 
-      const awsData = await awsManager.getSecret(projectName);
-      const lastChanged = await awsManager.getLastChanged(projectName).catch(() => undefined);
+      const awsData = await store.getSecret(projectName);
+      const lastChanged = await store.getLastChanged(projectName).catch(() => undefined);
 
       // Compare against this folder's .env files; values stay in memory
       const parser = new EnvParser(process.cwd(), config.exclude);
@@ -458,6 +476,8 @@ program
         title,
         logo: logoFile ? loadLogo(logoFile) : undefined,
         secretName: projectName,
+        storeLabel: store.label,
+        consoleUrl: store.consoleUrl(projectName),
         region,
         generatedAt: new Date(),
         lastChanged,
@@ -509,6 +529,14 @@ program
     } else {
       checks.push({ name: 'Project name', status: 'warn', detail: 'Not set - will use directory name' });
       recommendations.push('Set projectName in envrizz.json');
+    }
+
+    // Store
+    try {
+      checks.push({ name: 'Store', status: 'pass', detail: parseStoreType(config.store as string | undefined) });
+    } catch (error) {
+      checks.push({ name: 'Store', status: 'fail', detail: `Unknown: ${config.store}` });
+      recommendations.push((error as Error).message);
     }
 
     // 3. .env files

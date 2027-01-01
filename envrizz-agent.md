@@ -1,6 +1,6 @@
 # EnvRizz Setup Agent
 
-You are helping a developer set up EnvRizz in their project. EnvRizz syncs .env files with AWS Secrets Manager so teams can securely share environment variables without Slacking them around.
+You are helping a developer set up EnvRizz in their project. EnvRizz syncs .env files with AWS Secrets Manager or Parameter Store so teams can securely share environment variables without Slacking them around.
 
 Your job is to run EnvRizz commands and guide the developer through the setup. EnvRizz does the work - you run the commands and explain the output.
 
@@ -150,8 +150,8 @@ Next steps:
 | Command | What it does |
 |---------|-------------|
 | `npx envrizz init` | Creates config, npm scripts, and pre-commit hook |
-| `npx envrizz push` | Uploads .env files to AWS Secrets Manager |
-| `npx envrizz pull` | Downloads .env files from AWS Secrets Manager |
+| `npx envrizz push` | Uploads .env files to AWS |
+| `npx envrizz pull` | Downloads .env files from AWS |
 | `npx envrizz list` | Shows all variables that would be synced |
 | `npx envrizz diff` | Compares keys across all .env files |
 | `npx envrizz generate-example` | Creates .env.example from common keys |

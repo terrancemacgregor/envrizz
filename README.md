@@ -7,7 +7,7 @@
 
 **[View on npm](https://www.npmjs.com/package/envrizz)**
 
-Give your .env files that rizz! Sync them with AWS Secrets Manager and never lose your environment variables again. Your env files deserve better than being gitignored into oblivion.
+Give your .env files that rizz! Sync them with AWS Secrets Manager or Parameter Store and never lose your environment variables again. Your env files deserve better than being gitignored into oblivion.
 
 ## The Problem
 
@@ -25,10 +25,10 @@ New developer joins. They clone the repo, run `npm install`, and immediately hit
 
 ## How EnvRizz Solves This
 
-EnvRizz syncs your `.env` files with AWS Secrets Manager so your team has one source of truth. Push your environment variables to AWS with one command, and your teammates pull them down with another. No secrets in Slack DMs, no stale files, no onboarding friction.
+EnvRizz syncs your `.env` files with AWS Secrets Manager or Parameter Store so your team has one source of truth. Push your environment variables to AWS with one command, and your teammates pull them down with another. No secrets in Slack DMs, no stale files, no onboarding friction.
 
 - **Environment drift?** Run `envrizz diff` to see exactly which keys are missing from which environments. Run `envrizz generate-example` to create a documented `.env.example` that stays up to date automatically.
-- **Insecure sharing?** Your secrets live in AWS Secrets Manager - encrypted by KMS, scoped by IAM permissions, out of chat history. Push once, everyone pulls.
+- **Insecure sharing?** Your secrets live in your AWS account - encrypted by KMS, scoped by IAM permissions, out of chat history. Push once, everyone pulls.
 - **Onboarding?** New developer clones the repo and runs `envrizz pull`. Done. Every variable, every file, ready to go.
 
 ### Works with any project that uses .env files
@@ -65,7 +65,7 @@ Tools like [chamber](https://github.com/segmentio/chamber), [aws-vault](https://
 
 | | EnvRizz | dotenv-vault | Chamber |
 |---|---|---|---|
-| **Storage** | AWS Secrets Manager (your account) | Dotenv's hosted servers | AWS SSM Parameter Store |
+| **Storage** | AWS Secrets Manager or Parameter Store (your account) | Dotenv's hosted servers | AWS SSM Parameter Store |
 | **Third-party account** | No | Yes | No |
 | **Your data stays in your AWS** | Yes | No | Yes |
 | **Preserves .env file structure** | Yes - push/pull entire files | No - key/value only | No - key/value only |
@@ -112,7 +112,7 @@ This creates `envrizz.json`, adds `env:push` and `env:pull` npm scripts to your 
 npx envrizz push
 ```
 
-Uploads all your `.env` files to AWS Secrets Manager and prints a link to view them in the AWS console.
+Uploads all your `.env` files to AWS and prints a link to view them in the AWS console.
 
 ### 3. Pull .env files from AWS
 
@@ -153,8 +153,8 @@ The name and logo come from your app's icon (`app/icon.svg`, `public/logo.svg` a
 | Command | Description |
 |---------|-------------|
 | `envrizz init` | Initialize project config, npm scripts, and pre-commit hook |
-| `envrizz push` | Upload .env files to AWS Secrets Manager |
-| `envrizz pull` | Download .env files from AWS Secrets Manager |
+| `envrizz push` | Upload .env files to AWS |
+| `envrizz pull` | Download .env files from AWS |
 | `envrizz list` | Preview variables that would be synced |
 | `envrizz diff` | Compare keys across all .env files |
 | `envrizz generate-example` | Generate .env.example from common keys |
@@ -167,6 +167,7 @@ The name and logo come from your app's icon (`app/icon.svg`, `public/logo.svg` a
 
 ```
 -p, --project <name>   Project name for the secret
+-s, --store <type>     secrets-manager (default) or parameter-store
 -r, --region <region>  AWS region (default: us-east-1)
 --profile <profile>    AWS profile (SSO or access keys)
 ```
@@ -181,6 +182,7 @@ The name and logo come from your app's icon (`app/icon.svg`, `public/logo.svg` a
 
 ```
 -p, --project <name>   Project name
+-s, --store <type>     secrets-manager (default) or parameter-store
 ```
 
 ## Configuration
@@ -190,6 +192,7 @@ The name and logo come from your app's icon (`app/icon.svg`, `public/logo.svg` a
 ```json
 {
   "projectName": "my-project",
+  "store": "secrets-manager",
   "awsRegion": "us-east-1",
   "awsProfile": "your-aws-profile",
   "awsAccountId": "your-account-id",
@@ -202,6 +205,28 @@ The name and logo come from your app's icon (`app/icon.svg`, `public/logo.svg` a
   }
 }
 ```
+
+### Choosing a store
+
+`store` in `envrizz.json` decides where your variables are kept. Without it, EnvRizz uses Secrets Manager.
+
+| | `secrets-manager` | `parameter-store` |
+|---|---|---|
+| **Price** | $0.40 per project per month, plus API calls | No charge for storage |
+| **Stored as** | One JSON secret per project | One encrypted parameter per variable, such as `/my-project/.env.dev/PORT` |
+| **Size limit** | 64 KB for the whole project | 4 KB per variable |
+
+Prices are AWS list prices and can change. EnvRizz only creates free, standard tier parameters, and stops before writing anything if a value is too big for one. AWS allows 10,000 of them per account and region.
+
+To move a project to Parameter Store:
+
+```bash
+npx envrizz pull                            # get the latest copy first
+npx envrizz init --store parameter-store    # save the choice in envrizz.json
+npx envrizz push
+```
+
+Your old secret is left alone. AWS bills for it until you delete it, so remove it once your team has switched.
 
 ### Comments
 
@@ -245,7 +270,7 @@ Running `envrizz init` does three things:
 
 1. EnvRizz scans for all `.env` files in your project root (excluding `.env.example` and `.env.sample`)
 2. It parses each file and creates a mapping: `.env.dev.PORT=3000`, `.env.staging.API_URL=https://api.example.com`
-3. These are stored as a single JSON secret in AWS Secrets Manager under your project name
+3. These are stored under your project name, as a single JSON secret in Secrets Manager or as one encrypted parameter per variable in Parameter Store
 4. When pulling, it recreates the original file structure from the stored mappings
 5. The `diff` command compares keys across all files to catch environment drift
 6. The `generate-example` command creates a documented `.env.example` from keys common to all files
@@ -254,7 +279,7 @@ Running `envrizz init` does three things:
 
 Make sure you have:
 1. AWS CLI configured
-2. AWS credentials with permissions to read/write Secrets Manager
+2. AWS credentials with permissions to read/write the store you use
 
 ```bash
 # For SSO profiles:
@@ -268,12 +293,17 @@ EnvRizz uses the AWS SDK's standard credential chain, so environment variables
 (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), SSO profiles, access key profiles,
 and instance or container roles all work.
 
-**Required IAM Permissions:**
+**Required IAM permissions for `secrets-manager`:**
 - `secretsmanager:CreateSecret`
 - `secretsmanager:GetSecretValue`
 - `secretsmanager:PutSecretValue`
 - `secretsmanager:UpdateSecret`
 - `secretsmanager:DescribeSecret`
+
+**Required IAM permissions for `parameter-store`,** on `arn:aws:ssm:<region>:<account>:parameter/<project>` and everything under it:
+- `ssm:GetParametersByPath`
+- `ssm:PutParameter`
+- `ssm:DeleteParameters`
 
 ## Example
 
@@ -322,6 +352,7 @@ EnvRizz ships with **one production dependency** - [commander](https://github.co
 |-----------|------|-----|
 | `commander` | Production (shipped) | CLI argument parsing, help text, flag handling |
 | `@aws-sdk/client-secrets-manager` | Peer (you install) | AWS Secrets Manager API calls |
+| `@aws-sdk/client-ssm` | Peer (you install) | AWS Parameter Store API calls |
 
 The AWS SDK is a **peer dependency** - it's not bundled with envrizz. You install it yourself, you control the version, and it's maintained by Amazon. We deliberately removed `dotenv` and `glob` to minimize the attack surface.
 

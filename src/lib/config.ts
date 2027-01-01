@@ -3,6 +3,8 @@ import * as path from 'path';
 
 export interface EnvSyncConfig {
   projectName?: string;
+  // Where variables are kept: secrets-manager (the default) or parameter-store
+  store?: string;
   awsRegion?: string;
   awsProfile?: string;
   awsAccountId?: string;
