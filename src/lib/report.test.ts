@@ -2,9 +2,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-  buildReport, renderReport, escapeHtml, secretConsoleUrl,
+  buildReport, renderReport, escapeHtml,
   findProductLogo, loadLogo, logoTitle, ReportInput,
 } from './report';
+import { secretConsoleUrl } from './aws-secrets';
 import { EnvData } from './env-parser';
 
 const aws = {

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { EnvData, EnvParser } from './env-parser';
+import { secretConsoleUrl } from './aws-secrets';
 import { commonKeys, renderExample } from './example';
 
 export interface ReportLogo {
@@ -12,6 +13,9 @@ export interface ReportInput {
   title: string;
   logo?: ReportLogo;
   secretName: string;
+  // Where the variables are kept, when it is not Secrets Manager
+  storeLabel?: string;
+  consoleUrl?: string;
   region: string;
   generatedAt: Date;
   lastChanged?: Date;
@@ -92,6 +96,7 @@ export interface ReportData {
   title: string;
   logo?: ReportLogo;
   secretName: string;
+  storeLabel: string;
   region: string;
   consoleUrl: string;
   generatedAt: Date;
@@ -100,10 +105,6 @@ export interface ReportData {
   checks: FileCheck[];
   variables: { local: VariableSet; aws: VariableSet };
   example: ExampleInfo;
-}
-
-export function secretConsoleUrl(secretName: string, region: string): string {
-  return `https://${region}.console.aws.amazon.com/secretsmanager/secret?name=${encodeURIComponent(secretName)}&region=${encodeURIComponent(region)}`;
 }
 
 function listNames(names: string[]): string {
@@ -276,7 +277,8 @@ export function buildReport(input: ReportInput): ReportData {
     logo: input.logo,
     secretName: input.secretName,
     region: input.region,
-    consoleUrl: secretConsoleUrl(input.secretName, input.region),
+    storeLabel: input.storeLabel || 'AWS Secrets Manager',
+    consoleUrl: input.consoleUrl || secretConsoleUrl(input.secretName, input.region),
     generatedAt: input.generatedAt,
     lastChanged: input.lastChanged,
     files,
@@ -727,7 +729,8 @@ export function renderReport(data: ReportData): string {
   <a class="aws-link" href="${escapeHtml(data.consoleUrl)}" target="_blank" rel="noopener">Open in AWS</a>
 </header>
 <div class="meta">
-  <span>Secret <strong class="mono">${escapeHtml(data.secretName)}</strong></span>
+  <span>Project <strong class="mono">${escapeHtml(data.secretName)}</strong></span>
+  <span>Stored in <strong>${escapeHtml(data.storeLabel)}</strong></span>
   <span>Region <strong>${escapeHtml(data.region)}</strong></span>
   ${lastChanged}
   <span>Report made <strong>${escapeHtml(formatDate(data.generatedAt))}</strong></span>

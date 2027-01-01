@@ -6,6 +6,7 @@ import {
   DescribeSecretCommand,
   ResourceNotFoundException
 } from '@aws-sdk/client-secrets-manager';
+import type { SecretStore } from './secret-store';
 
 export interface AWSConfig {
   region?: string;
@@ -13,13 +14,20 @@ export interface AWSConfig {
   accountId?: string;
 }
 
-export class AWSSecretsManager {
+export function secretConsoleUrl(secretName: string, region: string): string {
+  return `https://${region}.console.aws.amazon.com/secretsmanager/secret?name=${encodeURIComponent(secretName)}&region=${encodeURIComponent(region)}`;
+}
+
+export class AWSSecretsManager implements SecretStore {
+  readonly label = 'AWS Secrets Manager';
   private client: SecretsManagerClient;
+  private region: string;
   private accountId: string;
 
   constructor(config: AWSConfig = {}) {
     const region = config.region || process.env.AWS_REGION || 'us-east-1';
     const profile = config.profile || process.env.AWS_PROFILE;
+    this.region = region;
     this.accountId = config.accountId || process.env.AWS_ACCOUNT_ID || '';
 
     // No explicit credentials: the SDK's default chain covers environment
@@ -98,6 +106,10 @@ export class AWSSecretsManager {
       SecretId: this.getSecretName(projectName)
     }));
     return response.LastChangedDate;
+  }
+
+  consoleUrl(projectName: string): string {
+    return secretConsoleUrl(this.getSecretName(projectName), this.region);
   }
 
   async testConnection(): Promise<boolean> {
